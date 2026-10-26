@@ -16,17 +16,16 @@ below are tested; don't re-derive the conventions from the source. Full API: `em
 python -c "import emu_cheb, emu_mps, emu_sv; print(emu_cheb.__file__, emu_mps.__file__)"   # paths under the repo = editable
 ```
 
-If an import fails, install from a clone of the internal repo **https://gitlab.pasqal.com/brogis1/emulators**, not from
-pasqal-io/emulators or PyPI. Install all four packages editable from that clone. The `ci/<pkg>` directories are
-symlinks into the source tree. Use `uv pip install` if the venv has no pip (uv-managed); otherwise `pip install`:
+If an import fails, install from this repository (the one this skill lives in), not from upstream emulators or
+PyPI. Install all four packages editable from the repo root. The `ci/<pkg>` directories are symlinks into the source
+tree. Use `uv pip install` if the venv has no pip (uv-managed); otherwise `pip install`:
 
 ```bash
-git clone git@gitlab.pasqal.com:brogis1/emulators.git && cd emulators   # skip if already inside it
 uv pip install -e ci/emu_base -e ci/emu_sv -e ci/emu_mps -e ci/emu_cheb   # dev_install.sh does the same with plain pip
 ```
 
-Don't use `pip install "git+...#subdirectory=ci/emu_cheb"`. Its pinned dependencies (`emu-base==2.10.0`,
-`emu-sv`, `emu-mps`) then come from PyPI, which has neither emu_mps' Heisenberg mode nor the `("u","d")` basis.
+Don't install `ci/emu_cheb` on its own from a remote URL. Its pinned dependencies (`emu-base==2.10.0`, `emu-sv`,
+`emu-mps`) then come from PyPI, which has neither emu_mps' Heisenberg mode nor the `("u","d")` basis.
 
 - emu_cheb needs emu-base and emu-sv (with pulser and torch). emu_mps is only needed for the emu_mps recipes and for
   `test/emu_cheb/validation/`.

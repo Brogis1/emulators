@@ -30,10 +30,6 @@ dependencies = [
 [project.optional-dependencies]
 validation = ["emu-mps==2.10.0"]  # test/emu_cheb/validation compares against emu-mps
 
-[project.urls]
-Repository = "https://github.com/pasqal-io/emulators"
-Issues = "https://github.com/pasqal-io/emulators/issues"
-
 [tool.hatch.version]
 path = "emu_cheb/__init__.py"
 
