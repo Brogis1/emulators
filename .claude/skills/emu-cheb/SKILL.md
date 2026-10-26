@@ -16,12 +16,12 @@ below are tested; don't re-derive the conventions from the source. Full API: `em
 python -c "import emu_cheb, emu_mps, emu_sv; print(emu_cheb.__file__, emu_mps.__file__)"   # paths under the repo = editable
 ```
 
-If an import fails, install from a clone of the public fork **https://github.com/Brogis1/emulators**, not from
+If an import fails, install from a clone of the internal repo **https://gitlab.pasqal.com/brogis1/emulators**, not from
 pasqal-io/emulators or PyPI. Install all four packages editable from that clone. The `ci/<pkg>` directories are
 symlinks into the source tree. Use `uv pip install` if the venv has no pip (uv-managed); otherwise `pip install`:
 
 ```bash
-git clone https://github.com/Brogis1/emulators.git && cd emulators   # skip if already inside it
+git clone git@gitlab.pasqal.com:brogis1/emulators.git && cd emulators   # skip if already inside it
 uv pip install -e ci/emu_base -e ci/emu_sv -e ci/emu_mps -e ci/emu_cheb   # dev_install.sh does the same with plain pip
 ```
 
@@ -98,7 +98,7 @@ runs = [MPSBackend._run_from_sequence_data(
   accepts basis states. `"auto"` runs the fastest engine (`quench`) only when the run starts from all-ground, has no
   noise, a constant drive and phase 0. Otherwise it runs `turbo`, which is still exact.
 - emu_mps: `MPS.from_state_amplitudes(eigenstates=("u", "d"), amplitudes={"udud": 1.0})`. The `("u","d")` basis exists
-  only in the Brogis1 fork (`emu_mps/mps.py`, `mpo.py`). Upstream emu-mps needs
+  only in this repo (`emu_mps/mps.py`, `mpo.py`). Upstream emu-mps needs
   `MPS([tensor([[[1-b],[b]]]) for b in bits], eigenstates=sd.eigenstates)` instead.
 
 **Imports and results** (same pattern for both): `from emu_cheb import ChebBackend, ChebConfig, Occupation,
