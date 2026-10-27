@@ -10,7 +10,15 @@ Authors: Igor Sokolov & Mathieu Garrigues (contributor that created the basic ap
 ## Speed
 
 Exact, and much faster than emu-mps (measured; details and conditions in [solvers/README.md](solvers/README.md),
-"Performance"). Noisy, FRESNEL's noise model, time per trajectory, one A100 (emu-mps: one trajectory on the GPU):
+"Performance").
+
+![emu_cheb vs emu-mps: wall time against n, XY and Heisenberg chains, noiseless and with FRESNEL's noise model](../examples/emu_cheb/benchmarks/cheb_vs_mps_data/cheb_vs_mps.png)
+
+XY and Heisenberg chains, 2 µs, emu_cheb on one A100 against emu-mps on the same GPU and on one CPU thread; with noise,
+100 trajectories. Arrows: fastest emu-mps / fastest emu_cheb at n = 16. Conditions and caveats in
+[solvers/README.md](solvers/README.md); script: `examples/emu_cheb/benchmarks/cheb_vs_mps.py`.
+
+Noisy, FRESNEL's noise model, time per trajectory, one A100 (emu-mps: one trajectory on the GPU):
 
 | n | emu-mps | emu_cheb (turbo) | speed-up |
 |---|---|---|---|
