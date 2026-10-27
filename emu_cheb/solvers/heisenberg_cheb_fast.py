@@ -363,7 +363,8 @@ def _hamiltonian(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, device: to
         scaled_omega.copy_(0.5 * omega_t / half_width)
         scaled_hop.copy_(hop / half_width)
     return SimpleNamespace(step=step, center=center, half_width=float(half_width), bounds=bounds,
-                           lanczos_matvecs=lanczos_matvecs, pairs=len(pairs))
+                           lanczos_matvecs=lanczos_matvecs, pairs=len(pairs), diagonal=diagonal, omega=scaled_omega,
+                           hop=scaled_hop, pair_list=pairs)  # scaled H~ tensors, for steps built elsewhere (fid_cheb)
 
 
 def _draw_kicks(rng: np.random.Generator, pauli_rates: np.ndarray, n: int, t_max: float) -> list[tuple[float, int, int]]:

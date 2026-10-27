@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-MODULES = ["rydberg_cheb_fast", "heisenberg_cheb_fast", "noisy_cheb", "noisy_cheb_fast", "noisy_cheb_turbo"]
+MODULES = ["rydberg_cheb_fast", "heisenberg_cheb_fast", "noisy_cheb", "noisy_cheb_fast", "noisy_cheb_turbo", "fid_cheb"]
 
 
 @pytest.mark.skipif(os.environ.get("EMU_CHEB_SELF_CHECKS") != "1", reason="slow: set EMU_CHEB_SELF_CHECKS=1")

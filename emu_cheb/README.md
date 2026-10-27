@@ -119,6 +119,11 @@ P = heis.evolve(J3[None], omega[None], delta[None], times_us, device="cuda")
 # the Rydberg quench above through the Heisenberg solver (same probabilities, slower)
 P_same = heis.evolve(*[x[None] for x in heis.rydberg_as_heisenberg(J, omega, delta)], times_us, device="cuda")
 
+# NMR FID Tr[C U rho0 U^+], rho0 = sum r_i Z_i / 2, C = sum (z_i Z_i + y_i Y_i) / 2; J3 (3, n, n) or (G, 3, n, n)
+from emu_cheb.solvers import fid_cheb
+fid = fid_cheb.fid_basis(J3, omega, delta, r, z, y, times_us, device="cuda")                 # exact, n <~ 12
+fid, sem = fid_cheb.fid_typical(J3, omega, delta, r, z, y, times_us, vectors=32, device="cuda")  # random vectors
+
 # Anything else: pulser sequence + noise model (same call for noisy_cheb_fast and noisy_cheb)
 res = turbo.simulate(seq, noise, n_trajectories=2000, eval_fractions=np.linspace(0, 1, 21), device="cuda")
 res.occupations.mean(0), res.correlations, res.probabilities   # = backend.raw of a ChebBackend run

@@ -25,10 +25,11 @@ emu_cheb/
     ├── heisenberg_cheb_fast.py    noiseless Heisenberg / XYZ solver, Pauli-noise trajectories
     ├── noisy_cheb.py              noisy engine, REFERENCE (clarity first, one trajectory at a time)
     ├── noisy_cheb_fast.py         noisy engine, batched (validated against the reference)
-    └── noisy_cheb_turbo.py        noisy engine to USE (fastest; validated against fast and the reference)
+    ├── noisy_cheb_turbo.py        noisy engine to USE (fastest; validated against fast and the reference)
+    └── fid_cheb.py                NMR free-induction decays Tr[C U rho0 U^+]: exact and random-vector
 ci/emu_cheb/pyproject.toml         packaging (symlinks, as ci/emu_sv)
 test/emu_cheb/
-├── test_backend.py  test_engine_hook.py  test_self_checks.py     pytest
+├── test_backend.py  test_engine_hook.py  test_fid.py  test_self_checks.py     pytest
 ├── validation/                    noisy_vs_emu_mps.py harness, FRESNEL job array and comparison
 └── cluster/                       pasqal-dgx: Slurm templates, persistent GPU test runner, GPU checks
 examples/emu_cheb/
@@ -41,6 +42,7 @@ examples/emu_cheb/
 |---|---|
 | `solvers/rydberg_cheb_fast.py` | Mathieu Garrigues' noiseless Rydberg solver: quench, batched realizations, Triton kernel, memory planner, Lanczos guard. Backward-compatible additions: a start vector for the series (`_series(start=...)`), the ellipse parameter `rho` of the Bessel cut (`_bessel`, `_coefficients`), the opt-in `on_state` hook of `evolve`. |
 | `solvers/heisenberg_cheb_fast.py` | Noiseless Heisenberg/XYZ solver (`evolve`, with the same `on_state` hook), Pauli-noise trajectories (`evolve_noisy`: dephasing/depolarizing only), Rydberg in Heisenberg form (`rydberg_as_heisenberg`, `evolve_noisy_rydberg`). |
+| `solvers/fid_cheb.py` | NMR FIDs on the Heisenberg series ([NMR signals](#nmr-signals-fid_cheb)): `fid_basis` (exact sum over basis starts) and `fid_typical` (random ±1 vectors, conserved part removed at zero field), a batch of G Hamiltonians, output chunks continued from the state. Uses `heisenberg_cheb_fast._hamiltonian`, which also returns its scaled tensors (additive change). |
 | `solvers/noisy_cheb.py` | Reference noisy engine: all pulser noise channels, any pulse, one trajectory at a time. The yardstick of the others. |
 | `solvers/noisy_cheb_fast.py` | Same trajectories, batched: one block for all trajectories of a sample, jumps detected at segment ends, cached Bessel tables, interaction part reused across drive steps, optional complex64. |
 | `solvers/noisy_cheb_turbo.py` | Same trajectories, plus: per-row Hamiltonians (shot-to-shot samples batched), Lanczos bounds, batched jumps, Newton jump location and a single-launch series kernel for small registers on GPU. |
@@ -154,6 +156,44 @@ The same engines behind the emu-sv / emu-mps interface: [`emu_cheb`](../README.m
 * **Memory**: batch sizes from 40 % of the free GPU memory (after emptying PyTorch's cache); caches of $2^n$ vectors
   bounded to 1 GB; no view keeps a large block alive; the reference engine stops with a clear `MemoryError` when its
   probe block does not fit (n ≈ 25+).
+
+## NMR signals (`fid_cheb`)
+
+$F(t) = \mathrm{Tr}[C\,U(t)\rho_0 U(t)^\dagger]$ with $\rho_0 = \sum_i r_i Z_i/2$, $C = \sum_i (z_i Z_i + y_i Y_i)/2$,
+H real symmetric (heisenberg_cheb_fast's), for G Hamiltonians at once; one reduction per Hamiltonian is kept, never
+$|\psi|^2$ per row and time.
+
+- `fid_basis`: exact, $\sum_m \langle m|\rho_0|m\rangle \langle m|U^\dagger C U|m\rangle$ over basis starts (n ≲ 12).
+- `fid_typical`: $F = E_s[\langle Us|C|U\rho_0 s\rangle]$ over V vectors with entries ±1, two rows per vector, mean
+  and standard error. With $S$ the symmetric part of $U^\dagger C U \rho_0$, Gaussian vectors have variance
+  $2\sum_j |S_{jj}|^2 + 2\sum_{j\ne k}|S_{jk}|^2$, ±1 vectors only the second sum. At zero field ($\Omega = 0$,
+  $J_{xx} = J_{yy}$) $F = \sum_i Z_i/2$ is conserved and $F(t) = \bar r \bar z\, n 2^n/4 + \mathrm{Tr}[C_\perp U \rho_\perp
+  U^\dagger]$ exactly; only the second term is sampled (`subtract_conserved=True`, applied only when it holds).
+  Exact zero-field diphosphane fragments (2 ³¹P + 4–8 ¹H, n = 6–10), against Gaussian vectors without the
+  subtraction: 12×, 19×, 25× lower standard error (150–650× fewer vectors); the gain grows with n.
+- Output times in chunks of 64, each one series from the previous chunk's final state (real and imaginary rows; the
+  first chunk runs the real starts alone); identical to one series to 1e-15 (CPU, n = 13). Chunk, ring and vectors
+  per batch are shrunk to fit the memory budget; vector k is seeded by (seed, k), so results do not depend on it.
+
+GPU (one A100, 32 vectors, 512 points, diphosphane fragments, `test/emu_cheb/cluster/gpu_fid_check.py`, against
+the previous Spynach `_typical_fid`): time to equal error 1100–2700x shorter at zero field (n = 10–16; standard error
+25–37x lower, wall time 1.4–2x shorter), 2–7x at high field (the ±1 vectors give 1.0–1.2x there; the rest is one
+Hamiltonian per group and real-only first chunks). Triton grouped kernel = CPU to 8e-16 (n = 8). Not measured: 18–22
+spins.
+
+### emu_cheb against emu-mps (`examples/emu_cheb/benchmarks/cheb_vs_mps.py`)
+
+![emu_cheb vs emu-mps](../../examples/emu_cheb/benchmarks/cheb_vs_mps_data/cheb_vs_mps.png)
+
+XY (`Jxx = Jyy = (a/r)^3`) and Heisenberg (`(1, 0.7, 1.3) (a/r)^3`) chains, all pairs, constant drive (Omega = 3,
+delta = 1 rad/us) for 2 us from the ground state, dt = 10 ns, 11 output times; the same pulser samples for every code.
+Noise: FRESNEL's default model (dephasing, relaxation, SPAM; a stand-in for these models), 100 trajectories (emu-mps
+timed on 5 and scaled: its cost is linear in the trajectories). emu_cheb engines on one A100 (kernels compiled before
+timing); emu-mps on the same GPU and on one CPU thread of a dedicated CPU node (faster than 8 threads at these sizes).
+Arrows: fastest emu-mps / fastest emu_cheb at n = 16: 850x and 537x noiseless, 1830x and 1552x with noise. Noiseless
+occupations agree with emu-mps to 3e-6–5e-5 (TDVP error at dt = 10 ns). Below n = 8 the engines use the torch step on
+GPU (no Triton below 2^8 amplitudes), hence the bump at n = 4–6. Per-trajectory cost: emu-mps 2.3–35 s (CPU), emu_cheb
+turbo 3–22 ms.
 
 ## Noise channels
 
