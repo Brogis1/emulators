@@ -181,7 +181,8 @@ class DenseState(State[complex, torch.Tensor]):
         )
 
         for state, amplitude in amplitudes.items():
-            bin_to_int = int(state.replace("r", "1").replace("g", "0"), 2)
+            bits = state.replace("r", "1").replace("g", "0")
+            bin_to_int = int(bits.replace("d", "1").replace("u", "0"), 2)  # XY basis
             accum_state[bin_to_int] = amplitude  # type: ignore [assignment]
 
         accum_state /= accum_state.norm()
@@ -226,7 +227,7 @@ class DenseState(State[complex, torch.Tensor]):
             ```
         """
         basis = set(eigenstates)
-        if basis == {"r", "g"}:
+        if basis in ({"r", "g"}, {"u", "d"}):  # {"u", "d"}: pulser's XY basis, d = 1
             pass
         elif basis == {"0", "1"}:
             raise NotImplementedError(

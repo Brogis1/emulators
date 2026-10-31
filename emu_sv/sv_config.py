@@ -1,4 +1,5 @@
 import copy
+import torch
 import logging
 import pathlib
 from types import MethodType
@@ -55,6 +56,12 @@ class SVConfig(EmulationConfig):
         solver: The solver to use in the presence of Lindblad noise.
             By default it will use Monte Carlo quantum jumps if shot noise is present,
             and the Lindblad equation with density matrices otherwise.
+        heisenberg: Heisenberg couplings replacing the sequence's interaction
+            (as emu_cheb's ChebConfig): a (3, n, n) stack [Jxx, Jyy, Jzz] in rad/μs,
+            H_int = ∑ᵢ﹤ⱼ Jxx XᵢXⱼ + Jyy YᵢYⱼ + Jzz ZᵢZⱼ (Pauli matrices), or (Jx, Jy, Jz)
+            multiplying the sequence's own interaction matrix (an XY sequence's C3 / r³
+            matrix; its C6 term is dropped). The stack must be symmetric. Drive and noise
+            are kept.
         kwargs: arguments that are passed to the base class
 
     Examples:
@@ -83,10 +90,24 @@ class SVConfig(EmulationConfig):
         log_level: int = logging.INFO,
         log_file: pathlib.Path | None = None,
         solver: Solver = Solver.DEFAULT,
+        heisenberg: Any = None,
         **kwargs: Any,
     ):
+        if heisenberg is not None:
+            heisenberg = torch.as_tensor(heisenberg, dtype=torch.float64)
+            shape = tuple(heisenberg.shape)
+            if not (
+                shape == (3,)
+                or (len(shape) == 3 and shape[0] == 3 and shape[1] == shape[2])
+            ):
+                raise ValueError(
+                    f"heisenberg must have shape (3,) or (3, n, n), got {shape}"
+                )
+            if len(shape) == 3 and not torch.equal(heisenberg, heisenberg.mT):
+                raise ValueError("the heisenberg stack must be symmetric")
         super().__init__(
             solver=solver,
+            heisenberg=heisenberg,
             dt=dt,
             max_krylov_dim=max_krylov_dim,
             gpu=gpu,
@@ -119,6 +140,7 @@ class SVConfig(EmulationConfig):
             "log_level",
             "log_file",
             "solver",
+            "heisenberg",
         }
 
     def monkeypatch_observables(self) -> None:

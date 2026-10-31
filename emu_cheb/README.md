@@ -4,6 +4,7 @@
 `ChebBackend(sequence, config=ChebConfig(...)).run()` returns a pulser `Results`. The engines live in
 [`emu_cheb.solvers`](solvers/README.md) (validated against emu-mps for every noise channel and FRESNEL's noise
 model; algorithms, validation and timings there); `ChebBackend` only translates. Status: experimental.
+The algorithms, step by step with derivations and references: [ALGORITHMS.md](ALGORITHMS.md).
 
 Authors: Igor Sokolov & Mathieu Garrigues (contributor that created the basic approach that was generalized here to other Hamiltonians and implemented for noisy simulations)
 
@@ -12,11 +13,25 @@ Authors: Igor Sokolov & Mathieu Garrigues (contributor that created the basic ap
 Exact, and much faster than emu-mps (measured; details and conditions in [solvers/README.md](solvers/README.md),
 "Performance").
 
-![emu_cheb vs emu-mps: wall time against n, XY and Heisenberg chains, noiseless and with FRESNEL's noise model](../examples/emu_cheb/benchmarks/cheb_vs_mps_data/cheb_vs_mps.png)
+![emu_cheb vs emu-sv vs emu-mps: wall time against n, XY, Heisenberg and Rydberg chains, noiseless and with FRESNEL's noise model](../examples/emu_cheb/benchmarks/cheb_vs_mps_data/cheb_sv_mps_n20.png)
 
-XY and Heisenberg chains, 2 µs, emu_cheb on one A100 against emu-mps on the same GPU and on one CPU thread; with noise,
-100 trajectories. Arrows: fastest emu-mps / fastest emu_cheb at n = 16. Conditions and caveats in
-[solvers/README.md](solvers/README.md); script: `examples/emu_cheb/benchmarks/cheb_vs_mps.py`.
+XY, Heisenberg and Rydberg chains (all pairs), 2 µs, the same pulser samples for every code: emu_cheb on one
+A100-40GB against emu-sv and emu-mps on the same GPU and on one CPU thread; with noise, 100 trajectories (emu-sv Monte
+Carlo and emu-mps timed on 5 and scaled; emu-sv Lindblad is one exact density-matrix run, n ≤ 12). Arrows: fastest
+other code / fastest emu_cheb engine at n = 20: 274×, 276×, 44× noiseless, 94×, 95×, 22× with noise. Noiseless
+occupations agree with emu-sv to ≤ 1.1e-10. Script: `examples/emu_cheb/benchmarks/cheb_vs_mps.py` (data:
+`cheb_vs_mps_data/`, Slurm jobs 1705077/1705078); conditions and caveats in [solvers/README.md](solvers/README.md).
+
+Extrapolated to n = 100 (`cheb_vs_mps.py extrapolate`): emu_cheb is the fastest code as long as its state vector fits
+(n ≲ 26 on a 40 GB A100, hatched beyond); emu-mps would overtake it at n ≈ 27 with noise and n ≈ 29–30 without, i.e.
+at or beyond that memory limit.
+
+![wall time extrapolated to n = 100: crossover between the state-vector codes and emu-mps](../examples/emu_cheb/benchmarks/cheb_vs_mps_data/cheb_sv_mps_extrapolated.png)
+
+Solid: measured, fastest code of each emulator; dotted: extrapolation. emu_cheb and emu-sv: the growth of their last
+three points, at least 2× per atom (the state doubles). emu-mps: a power law fitted on n ≥ 12 for each device (GPU ~n^1.1–1.3, one CPU thread n^1.2–3.6; the faster one is drawn),
+which assumes its bond dimension stays as bounded as in these weakly entangling 2 µs runs; with more entanglement
+emu-mps grows faster and the crossover moves to larger n.
 
 Noisy, FRESNEL's noise model, time per trajectory, one A100 (emu-mps: one trajectory on the GPU):
 
@@ -164,6 +179,8 @@ $$H(t) = \sum_i \frac{\Omega_i(t)}{2}\left(\cos\phi_i X_i + \sin\phi_i Y_i\right
   `examples/emu_mps/heisenberg.ipynb`; C6/r⁶ for a Rydberg one); keeps U's time dependence (SLM mask).
 
 In both cases the drive keeps the form above (X, Y and n of each atom).
+
+emu-sv in this repo takes the same three modes, with the same keywords (`SVConfig(heisenberg=...)`).
 
 **XY model with any couplings.** The interaction is just a matrix, so the XY model
 $\sum_{i<j} \frac{J_{ij}}{2}(X_iX_j + Y_iY_j)$ on any graph takes either

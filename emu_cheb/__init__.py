@@ -1,4 +1,9 @@
-"""emu_cheb: an emu-sv-style backend (ChebBackend, ChebConfig) for the Chebyshev engines in emu_cheb.solvers (README.md)."""
+"""emu_cheb: an emu-sv-style backend (ChebBackend, ChebConfig) for the Chebyshev engines in emu_cheb.solvers (README.md).
+
+Re-exports pulser's observables and Results and emu-sv's StateVector / DenseOperator (ChebConfig's state and
+operator types): an emu-sv notebook switches by replacing SVBackend / SVConfig only; `connected` gives
+<n_i n_j> - <n_i><n_j> from Occupation and CorrelationMatrix values.
+"""
 from pulser.backend import (
     BitStrings,
     CorrelationMatrix,

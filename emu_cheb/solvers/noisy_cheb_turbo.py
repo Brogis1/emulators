@@ -28,6 +28,71 @@ Usage: as noisy_cheb / noisy_cheb_fast (same arguments and results), plus
                                     eval_fractions=np.linspace(0, 1, 21), device="cuda")
 This is the engine to use; noisy_cheb (reference) and noisy_cheb_fast stay as the validated yardsticks.
 Self-check: python -m emu_cheb.solvers.noisy_cheb_turbo (CPU, 3 atoms; the GPU kernels are checked by test/emu_cheb/cluster/gpu_turbo_check.py).
+
+Algebra (only what differs from noisy_cheb_fast; H_eff = H - i G, the jump rule [1, 2] and the non-Hermitian
+Chebyshev series [3, 4] are derived in noisy_cheb's docstring, batching and segment-end detection in noisy_cheb_fast's):
+* Why the trajectories do not change. The series computes e^{-i H_eff t} psi = e^{-i c t} sum_k c_k(w t) T_k(H~) psi
+  with H~ = (H_eff - c) / w for ANY (c, w, rho) whose ellipse E_rho (foci +/-1) contains the numerical range of H~:
+  the interval only sets the number of terms (~ w t + a few, cut where |J_k(w t)| rho^k < 1e-16) and the round-off.
+  So a per-batch union over rows and pieces (wider) and a Lanczos interval (tighter) give the same states. Each
+  sample i keeps stream i of SeedSequence(seed).spawn whatever its batch, drawn in noisy_cheb's order (threshold r;
+  per jump: operator choice, then the new r). Jump times are roots of ||psi(t)||^2 = r to working precision by
+  either method (probe interpolant or Newton) and the jump weights are the same numbers summed in another order:
+  same jumps, states equal to round-off (self-check: max |d<n_i>| < 1e-8 and equal jump counts).
+* Per-row H~ (_terms_of, _build_rows, _rowwise_step, _rowwise_kernel). Row r of the block carries its own sample's
+  Hermitian part H_r: diagonal d_r(x) = sum_k sum_{i<j} M_k,r[i,j] O_k(x_i) O_k(x_j) - sum_i delta_r,i x_i (x_i the
+  bits of the basis state x), flip amplitudes up_r,i = <1|H|0>_i, dn_r,i = <0|H|1>_i and pair amplitudes hop_r,p for
+  equal / different bits. The pair list p = (i, j) is the union over rows (structure shared), the amplitudes are per
+  row. G is the same for all rows (same Lindblad operators: _batch_key), so is its centring. (c, w, rho) is one
+  for the batch: the Bessel tables c_k(w t) depend only on (w t, rho) and stay shared by every row.
+* Lanczos bounds (_common_bounds, _lanczos) [5, 6]. For every piece and row, LANCZOS_STEPS steps of the Hermitian
+  Lanczos recurrence beta_j v_{j+1} = H v_j - alpha_j v_j - beta_{j-1} v_{j-1} on the UNscaled Hermitian part H_r
+  (rad/us, active atoms, without G; G's spectrum is known exactly), from a fixed-seed random start, give the
+  tridiagonal matrix tridiag(beta, alpha, beta) whose extreme eigenvalues (Ritz values) approach lambda_min(H_r),
+  lambda_max(H_r) from inside.
+  [lo, hi] = union over rows and pieces, widened by LANCZOS_MARGIN (hi - lo) / 2 on each side, intersected with the
+  Gershgorin interval [7] (never wider). Used only for sequences with <= LANCZOS_MAX_PIECES constant pieces. Since
+  Ritz values are inner bounds, the series checks ||T_k psi|| <= (1 + sqrt 2) rho^k ||psi|| (Crouzeix-Palencia [8]);
+  a violation raises FloatingPointError and _TurboBatch.run redoes the batch with Gershgorin, same streams.
+* Newton jump location (_TurboBatchV._locate_newton) [9]. N(t) = ||e^{-i H_eff t} psi0||^2 is non-increasing, with
+  dN/dt = i <psi|(H_eff^dag - H_eff)|psi> = i <psi|2 i G|psi> = -2 <psi(t)|G|psi(t)>, exact from the state itself
+  (_expect_g: G = sum_i g_loc(i), so <G> = sum_i Tr(g_loc rho_i) with the reduced 2 x 2 matrices rho_i).
+  Newton t <- t - (N(t) - r) / N'(t) inside the bracket [lo, hi] (N(lo) > r >= N(hi)), bisection when the step
+  leaves it; every iterate is one single-output series from the segment start, per-row t (per-row coefficients).
+* Batched jumps (_TurboBatchV._jump_batch). Weights ||L_k(i) psi||^2 = Tr(L_k^dag L_k rho_i) for all rows, qubits
+  and operators from the same reduced matrices; each row draws with its own stream (noisy_cheb's (qubit, operator)
+  row-major order and cumsum arithmetic); rows that drew the same (i, k) are updated by one strided operation.
+* Single-launch series (_series_kernel) [10]: for 32 <= 2^n <= SMALL_DIM on GPU, one Triton program (thread block)
+  per row runs the whole recurrence T_k = 2 H~ T_{k-1} - T_{k-2} and the sums sum_k c_k(t_m) T_k psi for up to MP
+  output times, instead of one kernel launch per term (launch overhead dominates at small 2^n).
+* Memory (run_sequence_data). Rows per batch = memory_bytes / (per_row 2^n bytes per amplitude), per_row =
+  fast.ROW_VECTORS (104 = ring 32 + probe accumulators 64 + temporaries 8) + 3 when H~ is per row. Caches of H~ and
+  of its terms are bounded separately (noisy_cheb._cache_entries: CACHE_BYTES each, at least 2 entries).
+
+Which path is taken:
+    propagation      _series_kernel if small_kernel, CUDA, Triton, 32 <= 2^n <= SMALL_DIM and (outputs padded to a power
+                     of 2, at least SMALL_M) x 2^n <= SMALL_ELEMS; vectorized=False also needs the offsets shared by
+                     all rows and <= SMALL_M outputs. Otherwise noisy_cheb_fast._Batch._propagate (ring, one step
+                     launch per term) with fast._make_batched_step (shared H) or _rowwise_step (per-row H).
+    jump time        vectorized and the small kernel applies: _locate_newton; otherwise _locate_rows (fast's probes).
+    jump             vectorized: _jump_batch; otherwise noisy_cheb._Model._jump row by row.
+    bounds           "lanczos" and <= LANCZOS_MAX_PIECES pieces: Lanczos (guarded); otherwise Gershgorin.
+
+References:
+[1] J. Dalibard, Y. Castin and K. Mølmer, Phys. Rev. Lett. 68, 580 (1992).
+[2] K. Mølmer, Y. Castin and J. Dalibard, J. Opt. Soc. Am. B 10, 524 (1993).
+[3] H. Tal-Ezer and R. Kosloff, J. Chem. Phys. 81, 3967 (1984).
+[4] rydberg_cheb_fast (M. Garrigues): Bessel coefficients, ellipse cut, Triton step kernel.
+[5] C. Lanczos, J. Res. Natl. Bur. Stand. 45, 255 (1950).
+[6] B. N. Parlett, The Symmetric Eigenvalue Problem (SIAM, 1998): Ritz values, Kaniel-Paige convergence of the
+    extreme ones, loss of orthogonality without reorthogonalization.
+[7] S. Gerschgorin, Izv. Akad. Nauk SSSR, Otd. Fiz.-Mat. Nauk 6, 749 (1931).
+[8] M. Crouzeix and C. Palencia, SIAM J. Matrix Anal. Appl. 38, 649 (2017): the numerical range is a
+    (1 + sqrt 2)-spectral set.
+[9] W. H. Press, S. A. Teukolsky, W. T. Vetterling and B. P. Flannery, Numerical Recipes, 3rd ed. (Cambridge
+    University Press, 2007), Sec. 9.4: Newton-Raphson safeguarded by bisection (rtsafe).
+[10] P. Tillet, H. T. Kung and D. Cox, Triton: an intermediate language and compiler for tiled neural network
+    computations, MAPL 2019 (ACM), p. 10.
 """
 from __future__ import annotations
 
@@ -82,6 +147,8 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     device = torch.device(device)
     dtype = torch.complex64 if single else torch.complex128
     sds = list(sequences)
+    # stream i belongs to sample i, as in noisy_cheb_fast: regrouping the samples below cannot change a trajectory.
+    # Seeds (not generators) are kept so that a Lanczos rejection can restart a batch from the same streams.
     seeds = np.random.SeedSequence(seed).spawn(len(sds))
     stats = dict(trajectories=0, jumps=0, leaks=0, segments=0, matvecs=0, row_matvecs=0, jump_norm_dev=0.0,
                  max_growth=0.0, batches=0, lanczos_matvecs=0, lanczos_rejected=0, small_kernel_calls=0)
@@ -93,6 +160,8 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
             memory_bytes = 0.4 * torch.cuda.mem_get_info(device)[0]  # headroom for allocator fragmentation
         else:
             memory_bytes = 2e9
+    # one _Model per distinct sample: with Lindblad-only noise PulserData hands every trajectory the same drive tensors
+    # (same ids), so all rows share one _Model and H~ (shared-H kernel); shot-to-shot noise gives one _Model per sample
     models, cache = [], {}
     for sd in sds:
         key = (id(sd.omega), id(sd.delta), id(sd.phi), sd.bad_atoms)
@@ -108,6 +177,10 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
                corr=torch.zeros(T, n_total, n_total, dtype=torch.float64, device=device),
                occ=torch.zeros(len(sds), T, n_total, dtype=torch.float64),
                leaked=torch.zeros(len(sds), T, n_total, dtype=torch.bool))
+    # memory planner: a row costs per_row complex vectors of 2^n amplitudes at the peak: noisy_cheb_fast's ROW_VECTORS
+    # (ring BLOCK = 32, probe accumulators PROBES_MAX = 64, 8 temporaries) and, when H~ differs between rows, about 3
+    # more (the row's complex diagonal of H~, its copy gathered for a subset of rows, the float64 Hermitian diagonals).
+    # The H~ / term caches are bounded on their own (noisy_cheb._cache_entries), outside this budget.
     for idxs in groups.values():
         dim = 2 ** int(models[idxs[0]].good.sum())
         per_row = fast.ROW_VECTORS + (0 if all(models[i] is models[idxs[0]] for i in idxs) else 3)  # + row H
@@ -132,14 +205,24 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
 
 
 def _batch_key(model) -> tuple:
-    """Samples with the same key can share a batch (same time grid, pieces, atoms, operators)."""
+    """Samples with the same key can share a batch (same time grid, pieces, atoms, operators).
+
+    Same piece boundaries: all rows reach every segment end together. Same good-atom mask: same 2^n. Same Lindblad
+    operators: one G = 1/2 sum L^dag L, one jump-operator list and one imaginary centre for every row. Same interaction
+    operators O_k: each term k is diagonal or a pair flip for every row. Drive values and coupling matrices may differ
+    per row."""
     return (tuple(model.target_times), tuple((p[0], p[1]) for p in model.pieces), tuple(model.good), model.n_total,
             b"".join(np.ascontiguousarray(L).tobytes() for L in model.lindblad),
             b"".join(np.ascontiguousarray(O).tobytes() for O in model.ops))
 
 
 class _TurboBatch(fast._Batch):
-    """noisy_cheb_fast._Batch with per-row Hamiltonians, Lanczos bounds and the small-register series kernel."""
+    """noisy_cheb_fast._Batch with per-row Hamiltonians, Lanczos bounds and the small-register series kernel.
+
+    This is the vectorized=False engine: jumps are applied row by row (noisy_cheb._Model._jump of the row's model) and
+    located by fast's probes (_locate_rows); the small kernel only serves propagations whose offsets are shared by all
+    rows with <= SMALL_M outputs (segment ends while every row of the group is at the same time). models[0] is the
+    fast._Batch model: its time grid, pieces, operators and G hold for every row (_batch_key)."""
 
     def __init__(self, models, seeds, out_times, dtype, stats, initial_state, bounds, small_kernel):
         super().__init__(models[0], out_times, [np.random.default_rng(s) for s in seeds], dtype, stats, initial_state)
@@ -150,6 +233,11 @@ class _TurboBatch(fast._Batch):
         self._inter_rows: dict = {}
 
     def run(self) -> dict:
+        """fast._Batch.run, with the Lanczos guard: if any series of the batch violates the ellipse bound
+        ||T_k psi|| <= (1 + sqrt 2) rho^k ||psi|| (FloatingPointError from the series), the Ritz interval missed part
+        of some H_r's spectrum. The batch is then rerun from t = 0 with Gershgorin bounds (rigorous) and fresh
+        generators from the same seeds, so the rerun draws the same random numbers as noisy_cheb_fast would. The cached
+        H~ and bounds depend on the interval and are dropped; _terms (Hermitian terms, unscaled) are kept."""
         if self.bounds_kind == "lanczos":
             try:
                 return super().run()
@@ -164,8 +252,12 @@ class _TurboBatch(fast._Batch):
     # ---------------------------------------------------------------- H~ per row
 
     def ham(self, p, active):
+        """(H~ of piece p for every row, None): fast._Batch.ham's contract, the step being built per call (_step)
+        because a group may hold any subset of the batch's rows. (center, w, rho) is _common_bounds(active), one for
+        all pieces and rows."""
         key = (p, active)
         if key not in self._hams:
+            # an entry holds R' complex diagonals of 2^n (32 bytes per amplitude: complex128 and a gathered copy)
             rows_h = 1 if self.shared_h else len(self.models)
             if len(self._hams) >= ref._cache_entries(32 * rows_h * 2 ** int(sum(active))):
                 self._hams.clear()
@@ -174,7 +266,14 @@ class _TurboBatch(fast._Batch):
 
     def _terms_of(self, p, active):
         """Hermitian terms of piece p for every row (one row if H is shared): diag_re (R', 2^n) float64, omega, phi
-        (R', n), hop (R', P, 2), pairs (P, 2), bits (n, 2^n)."""
+        (R', n), hop (R', P, 2), pairs (P, 2), bits (n, 2^n).
+
+        Row r: H_r = sum_i Omega_r,i / 2 (e^{i phi_r,i} |1><0|_i + h.c.) + diag_r + sum_p hop_r,p F_p, with
+            diag_r(x) = sum_{k diagonal} sum_{i<j} M_k,r[i,j] O_k(x_i) O_k(x_j) - sum_i delta_r,i x_i,
+        F_p the flip of both bits of pair p = (i, j), amplitude hop_r,p[0] = M_k,r[i,j] Re(O_10^2) on equal bits
+        (00 <-> 11) and hop_r,p[1] = M_k,r[i,j] |O_10|^2 on different bits (01 <-> 10) (noisy_cheb._build, per row).
+        radius_r = sum_i |Omega_r,i| / 2 + sum_p max(|hop_r,p|): every row of the matrix H_r has one flip entry per
+        qubit and one per pair, so this is H_r's Gershgorin radius [7], the same for every basis state."""
         key = (p, active)
         if key in self._terms:
             return self._terms[key]
@@ -188,6 +287,8 @@ class _TurboBatch(fast._Batch):
         phi = np.stack([m.pieces[p][4][idx] for m in models])
         mats = np.stack([m.pieces[p][5][:, idx][:, :, idx] for m in models])  # (R', K, n, n)
         bits = self._bits(n)
+        # the interaction part (diagonal and pair amplitudes) depends only on the coupling matrices of all rows: built
+        # once per distinct stack, reused by every drive piece (as noisy_cheb_fast._interaction)
         ikey = (mats.tobytes(), active)
         if ikey not in self._inter_rows:
             if len(self._inter_rows) >= ref._cache_entries(8 * len(models) * 2 ** n):
@@ -197,19 +298,26 @@ class _TurboBatch(fast._Batch):
             for k, O in enumerate(self.model.ops):  # as noisy_cheb._build, per row
                 M = np.triu(mats[:, k], 1)
                 if np.allclose(O, np.diag(np.diag(O))):
+                    # diagonal O = diag(d0, d1): O(x_i) O(x_j) = (d0 + (d1 - d0) x_i)(d0 + (d1 - d0) x_j), weighted by
+                    # each row's M[i, j]; pairs taken from the union over rows (a zero for rows without that pair)
                     d0, d1 = np.diag(O).real
                     for i, j in zip(*np.nonzero(np.abs(M).max(0))):
                         f_ij = (d0 + (d1 - d0) * bits.row(i)) * (d0 + (d1 - d0) * bits.row(j))
                         diag += torch.as_tensor(M[:, i, j], device=self.device)[:, None] * f_ij[None]
                 else:
+                    # X / Y-like O (zero diagonal): O(i) O(j) flips both bits, <11|OO|00> = O_10^2 (real for X, Y) and
+                    # <10|OO|01> = O_10 O_01 = |O_10|^2
                     same += M * (O[1, 0] ** 2).real
                     differ += M * abs(O[1, 0]) ** 2
+            # one pair list for the batch (union over rows): the kernel loops over the same pairs for every row and
+            # reads row r's amplitudes hop[r, p]
             pairs = np.argwhere((np.abs(same) + np.abs(differ)).max(0) > 0)
             hop = np.stack([same[:, pairs[:, 0], pairs[:, 1]], differ[:, pairs[:, 0], pairs[:, 1]]], -1)
             self._inter_rows[ikey] = (diag, pairs, hop.reshape(len(models), -1, 2))
         diag_int, pairs, hop = self._inter_rows[ikey]
         # per piece only the detunings change the diagonal: one (R', n) x (n, 2^n) product for all rows
         diag = diag_int - bits.weighted(torch.as_tensor(delta, device=self.device))
+        # Gershgorin radius per row, (R',): |<0|H|1>_i| = Omega_i / 2 per qubit, max(|same|, |differ|) per pair
         radius = np.abs(omega).sum(1) / 2 + (np.abs(hop).max(2).sum(1) if hop.shape[1] else 0.0)
         self._terms[key] = SimpleNamespace(diag=diag, omega=omega, phi=phi, hop=hop, pairs=pairs, bits=bits, n=n,
                                            radius=radius)
@@ -241,15 +349,33 @@ class _TurboBatch(fast._Batch):
         return cache[n]
 
     def _common_bounds(self, active):
+        """(center, w, rho) shared by every piece and row for this set of active atoms (noisy_cheb_fast._common_bounds
+        over rows as well, optionally tightened by Lanczos).
+
+        Hermitian part: [e_min, e_max] contains the spectrum of every H_r of every piece. Gershgorin [7]: min / max
+        over x of diag_r(x) -/+ radius_r. Lanczos [5, 6] (bounds="lanczos", <= LANCZOS_MAX_PIECES pieces): the union
+        [lo, hi] of the extreme Ritz values, widened by LANCZOS_MARGIN (hi - lo) / 2 on each side (a Ritz value is
+        an inner bound), clipped to the Gershgorin interval. The guard behind it is the ellipse check of every series
+        (run).
+        Anti-Hermitian part (noisy_cheb._build): -i G, G = sum_i g_loc(i) with eigenvalues of g_loc lam0 <= lam1, has
+        spectrum -i n [lam0, lam1]; its centre -i n g_mid goes into Im(center) (an exact decay e^{-n g_mid t}), the
+        rest spans i[-beta_w, beta_w], beta_w = n (lam1 - lam0) / 2. w = max(half-width, beta_w): H~'s numerical
+        range then lies in [-1, 1] x i[-beta, beta], beta = beta_w / w, inside the ellipse of foci +/-1 and
+        parameter rho = sqrt(1 + s) + sqrt(s), s = (beta^2 + sqrt(beta^4 + 4 beta^2)) / 2 (noisy_cheb, point 2).
+        A tighter Hermitian interval makes w smaller (fewer terms, ~ w t) and beta larger (rho larger, a slower
+        Bessel decay |J_k| rho^k): a net gain when the Hermitian width dominates."""
         cache = self.__dict__.setdefault("_bounds", {})
         if active in cache:
             return cache[active]
         pieces = range(len(self.model.pieces))
         e_min, e_max = np.inf, -np.inf
+        # Gershgorin, union over pieces and rows (also the outer limit of the Lanczos interval)
         for p in pieces:
             t = self._terms_of(p, active)
             e_min = min(e_min, float((t.diag.min(1).values.cpu().numpy() - t.radius).min()))
             e_max = max(e_max, float((t.diag.max(1).values.cpu().numpy() + t.radius).max()))
+        # Lanczos costs ~LANCZOS_STEPS row matvecs per piece: worth it for quenches and few-piece pulses, not for a
+        # shaped pulse of hundreds of dt steps (each piece only runs ~10-15 terms)
         if self.bounds_kind == "lanczos" and len(pieces) <= LANCZOS_MAX_PIECES:
             lo, hi = np.inf, -np.inf
             for p in pieces:
@@ -257,6 +383,7 @@ class _TurboBatch(fast._Batch):
                 lo, hi = min(lo, a), max(hi, b)
             margin = LANCZOS_MARGIN * 0.5 * (hi - lo)
             e_min, e_max = max(lo - margin, e_min), min(hi + margin, e_max)  # never wider than Gershgorin
+        # from here as noisy_cheb._build: G's centring, w, and the ellipse parameter rho(beta)
         n = int(sum(active))
         lam = np.linalg.eigvalsh(self.model.g_loc)
         g_mid, beta_w = 0.5 * (lam[0] + lam[1]), 0.5 * n * (lam[1] - lam[0])
@@ -267,9 +394,23 @@ class _TurboBatch(fast._Batch):
         return cache[active]
 
     def _lanczos(self, t) -> tuple[float, float]:
-        """min / max over rows of the extreme Ritz values of the Hermitian part (unscaled, rad/us)."""
+        """min / max over rows of the extreme Ritz values of the Hermitian part (unscaled, rad/us).
+
+        All R' rows at once, each its own Krylov space K_m(H_r, v_r): with v_0 = 0, beta_0 = 0, v_1 random, unit,
+            u = H_r v_j - beta_{j-1} v_{j-1},  alpha_j = Re <v_j|u>,  u -= alpha_j v_j,
+            beta_j = ||u||,  v_{j+1} = u / beta_j
+        (three-term recurrence, no reorthogonalization [5, 6]). The eigenvalues of the m x m tridiagonal matrix with
+        diagonal alpha and off-diagonal beta_1..beta_{m-1} (scipy eigh_tridiagonal) are the Ritz values: they lie in
+        [lambda_min(H_r), lambda_max(H_r)] and the extreme ones converge first (Kaniel-Paige [6]); in floating point
+        the loss of orthogonality adds copies of converged values, still inside the spectrum to round-off (Paige [6]).
+        Hence an inner bound, widened in _common_bounds and guarded by the series check. The start vector comes from
+        a fixed-seed torch Generator: no draw from the trajectories' streams. Stops after min(LANCZOS_STEPS, 2^n)
+        steps, or as soon as one row hits beta < 1e-12 (an invariant subspace: that row's Ritz values are exact; the
+        other rows stop there too)."""
         from scipy.linalg import eigh_tridiagonal
         R, dim = t.diag.shape
+        # Hermitian H_r only (no G, no scaling): up = <1|H|0>_i = Omega / 2 e^{i phi}, dn = conj(up); step(v, None, u)
+        # writes u = H_r v for every row
         up = torch.as_tensor(t.omega / 2 * np.exp(1j * t.phi), device=self.device)
         step = _rowwise_step(t.diag.to(torch.complex128), up, up.conj().resolve_conj(), torch.as_tensor(t.hop, device=self.device),
                              t.pairs, t.n)
@@ -281,6 +422,7 @@ class _TurboBatch(fast._Batch):
         beta = torch.zeros(R, 1, dtype=torch.float64, device=self.device)
         alphas, betas = [], []
         for _ in range(min(LANCZOS_STEPS, dim)):
+            # u = H v_j - beta_{j-1} v_{j-1}; alpha_j = <v_j|u> (real for Hermitian H); u -= alpha_j v_j
             step(v, None, u)
             u -= beta * v_prev
             a = (v.conj() * u).sum(1, keepdim=True).real
@@ -294,10 +436,19 @@ class _TurboBatch(fast._Batch):
         self.stats["lanczos_matvecs"] += len(alphas) * R
         a = torch.cat(alphas, 1).cpu().numpy()
         b = torch.cat(betas, 1).cpu().numpy()
+        # tridiagonal of row r: diagonal alpha_1..alpha_m, off-diagonal beta_1..beta_{m-1} (the last beta is the
+        # residual norm, not part of the matrix); its smallest and largest eigenvalues, then min / max over rows
         ritz = [eigh_tridiagonal(a[r], b[r, :-1], eigvals_only=True) for r in range(R)]
         return min(e[0] for e in ritz), max(e[-1] for e in ritz)
 
     def _build_rows(self, p, active, bounds):
+        """H~_r = (H_r - i G - center) / w of piece p for every row, as noisy_cheb._build (step 3) row-wise:
+            diag (R', 2^n) = (diag_r(x) - Re c) / w - i sum_i a_loc[x_i, x_i] / w,
+            up (R', n) = (Omega / 2 e^{+i phi} - i a_loc[1, 0]) / w   (<1|H~|0> of each qubit),
+            dn (R', n) = (Omega / 2 e^{-i phi} - i a_loc[0, 1]) / w   (<0|H~|1>),
+            hop (R', P, 2) = hop / w (real),
+        with a_loc = g_loc - g_mid 1 the centred local G, the same in every row (Im c takes -n g_mid). Shared H (one
+        row): the step is fast's batched step, built once."""
         center, w, rho = bounds
         t = self._terms_of(p, active)
         lam = np.linalg.eigvalsh(self.model.g_loc)
@@ -317,6 +468,8 @@ class _TurboBatch(fast._Batch):
         return h
 
     def _step(self, h, rows):
+        """Batched step for the given rows: shared H~ -> fast's step (H~ read once per tile for all rows); per-row
+        H~ -> _rowwise_step on the rows' slices (a gathered copy: a group holds any subset of the batch)."""
         if h.shared:
             return h.step
         sel = torch.as_tensor(rows, device=self.device)
@@ -325,6 +478,8 @@ class _TurboBatch(fast._Batch):
     # ---------------------------------------------------------------- segments (noisy_cheb_fast with rows)
 
     def _segment(self, groups, p, t, t1):
+        """noisy_cheb_fast._Batch._segment (see its docstring) with the row indices passed down, so that each row
+        uses its own H~_r, and each row's jump drawn by its own sample's _Model."""
         done: dict = {}
         pending = {a: (rows, psi, np.full(len(rows), t)) for a, (rows, psi) in groups.items()}
         while pending:
@@ -341,6 +496,8 @@ class _TurboBatch(fast._Batch):
                 continue
             idx = np.nonzero(jumped)[0]
             jrows = [rows[k] for k in idx]
+            # fast's probes (noisy_cheb point 3) on per-row H~; one row at a time for the jump itself: operator choice
+            # from the row's stream, then its new threshold (noisy_cheb's order)
             tau, psi_tau = self._locate_rows(h, jrows, psi[idx], (t1 - t_rows[idx]) / 1000, self.thresholds[jrows])
             for k, row in enumerate(jrows):
                 act = self.active[row]
@@ -351,6 +508,8 @@ class _TurboBatch(fast._Batch):
         return {a: (rows, torch.cat(states)) for a, (rows, states) in done.items()}
 
     def _locate_rows(self, h, jrows, psi, window_us, thresholds):
+        """noisy_cheb_fast._Batch._locate line for line (Chebyshev-Lobatto probes, recursive bracketing, root of the
+        norm interpolant, one short series to the root), with _propagate_rows so that each row uses its own H~_r."""
         J = len(thresholds)
         offset, tau, left = np.zeros(J), np.zeros(J), np.zeros(J)
         start = psi
@@ -386,8 +545,12 @@ class _TurboBatch(fast._Batch):
         return tau, psi_tau
 
     def _propagate_rows(self, h, rows, psi, offsets_us):
+        """States (R, m, dim) at offsets (R, m) (us) from psi, rows of the batch `rows`: the single-launch kernel
+        when it applies (vectorized=False: shared offsets and <= SMALL_M outputs, i.e. segment ends of rows that are
+        all at the same time; never the probes), else fast's ring series with the shared or row-wise step."""
         offsets_us = np.asarray(offsets_us, float)
         dim = psi.shape[1]
+        # small kernel: 32 <= 2^n <= SMALL_DIM (a row's state and its <= SMALL_M accumulators held by one program)
         if (self.small_kernel and psi.is_cuda and ryd.triton is not None and ryd.USE_TRITON and 32 <= dim <= SMALL_DIM
                 and offsets_us.shape[1] <= SMALL_M and bool(np.all(offsets_us == offsets_us[:1]))):
             return self._propagate_small(h, rows, psi, offsets_us)
@@ -395,11 +558,17 @@ class _TurboBatch(fast._Batch):
 
     def _propagate_small(self, h, rows, psi, offsets_us):
         """The whole series in one launch (one program per row): see _series_kernel. Offsets shared by the rows use
-        one coefficient table, otherwise one table per row."""
+        one coefficient table, otherwise one table per row.
+
+        Returns out[r, j] = e^{-i c s_rj} sum_k c_k(w s_rj) T_k(H~_r) psi_r with c_k(a) = (2 - [k = 0]) (-i)^k J_k(a)
+        (the Bessel cut uses rho, see rydberg_cheb_fast._bessel). The output axis is padded to MP = a power of 2
+        >= SMALL_M (tl.arange needs a power of 2; padded columns have zero coefficients and are dropped)."""
         R, dim = psi.shape
         m = offsets_us.shape[1]
         mp = max(SMALL_M, 1 << (m - 1).bit_length())
         coef_row = not bool(np.all(offsets_us == offsets_us[:1]))
+        # per-row tables (Newton iterates, rows restarting after a jump): one Bessel evaluation for all R m arguments;
+        # K is set by the largest w s of the batch, the extra terms of the other rows have coefficients below the cut
         if coef_row:
             c = ryd._coefficients((h.w * offsets_us).ravel(), h.rho)
             coef = (c[:, 0::2] + 1j * c[:, 1::2]).reshape(-1, R, m).transpose(1, 0, 2)  # (R, K, m)
@@ -416,7 +585,9 @@ class _TurboBatch(fast._Batch):
         else:
             sel = torch.as_tensor(rows, device=self.device)
             diag, up, dn, hop = h.diag[sel], h.up[sel], h.dn[sel], h.hop[sel]
+        # bit positions of pair (i, j) in the index (atom 0 = most significant bit)
         bits = torch.as_tensor(h.n - 1 - h.pairs, dtype=torch.int32, device=psi.device).reshape(-1, 2).contiguous()
+        # memory per row: MP outputs + 2 scratch vectors (T_{k-1}, T_k alternating), within fast.ROW_VECTORS
         out = torch.empty(R, mp, dim, dtype=self.dtype, device=psi.device)
         buf = torch.empty(R, 2, dim, dtype=self.dtype, device=psi.device)
         last = torch.empty(R, dtype=torch.float32 if self.dtype == torch.complex64 else torch.float64,
@@ -430,10 +601,14 @@ class _TurboBatch(fast._Batch):
         self.stats["small_kernel_calls"] += 1
         self.stats["matvecs"] += n_terms - 1
         self.stats["row_matvecs"] += (n_terms - 1) * R
+        # the ellipse guard (noisy_cheb point 2; this is what rejects a too-narrow Lanczos interval): the kernel only
+        # reports the last vector, ||T_{K-1} psi_r|| <= (1 + sqrt 2) rho^{K-1} ||psi_r|| (fast checks every ring flush)
         growth = float((last.sqrt() / (ref.CROUZEIX * h.rho ** (n_terms - 1) * psi.norm(dim=1))).max())
         self.stats["max_growth"] = max(self.stats["max_growth"], growth)
         if not growth <= 1 + (1e-3 if self.dtype == torch.complex64 else ref.GROWTH_SLACK):
             raise FloatingPointError(f"Chebyshev vectors exceed the ellipse bound ({growth:.3e})")
+        # e^{-i c s} = e^{-i Re(c) s} e^{Im(c) s}: phase in long double (|Re(c) s| can reach ~1e3 rad), the decay
+        # e^{-n g_mid s} of G's centre exact
         s = offsets_us
         phase = np.exp(-1j * np.longdouble(h.center.real) * s.astype(np.longdouble)).astype(complex)
         factor = torch.as_tensor(phase * np.exp(h.center.imag * s), device=psi.device).to(self.dtype)
@@ -448,16 +623,29 @@ class _TurboBatchV(_TurboBatch):
     exponential interpolation of N; every iteration is one batched single-output series from the segment start, so
     the small-register kernel takes it (per-row coefficient tables). No probe accumulators.
     Jump: reduced density matrices and weights ||L_k(i) psi||^2 of all rows in a few batched contractions; each row
-    draws from its own stream in the same order as noisy_cheb (operator choice, then the new threshold)."""
+    draws from its own stream in the same order as noisy_cheb (operator choice, then the new threshold).
 
+    Derivative: d psi / dt = -i H_eff psi and d psi^dag / dt = i psi^dag H_eff^dag give
+        dN/dt = i <psi|H_eff^dag - H_eff|psi> = i <psi|(H + i G) - (H - i G)|psi> = -2 <psi|G|psi>  (<= 0, G >= 0),
+    evaluated on the unnormalised psi(t) the series already produced: no series for psi'(t), no finite difference.
+    Why the trajectories match noisy_cheb_fast's: both methods return the root of N(t) = r to working precision (the
+    probes through their interpolant, Newton through |N - r| <= 1e-14 r), the state there is a series from the segment
+    start instead of from the probe before the root (equal to round-off), and _jump_batch reproduces
+    noisy_cheb._Model._jump's weights, candidate order and draws. stats["jump_norm_dev"] = max |N(tau) - r| shows it."""
+
+    # leaves room for 51 halvings of the bracket: 2^-51 ~ 4e-16 = btol (complex128)
     NEWTON_MAX = 60
 
     def _small_ok(self, psi, m=1):
+        """The single-launch kernel applies to (R, 2^n) states with m outputs: GPU with Triton, 32 <= 2^n <= SMALL_DIM
+        and MP 2^n <= SMALL_ELEMS (MP = m padded to a power of 2 >= SMALL_M: the accumulators the program holds).
+        Offsets may differ between rows (per-row coefficient tables): Newton iterates and post-jump restarts qualify."""
         mp = max(SMALL_M, 1 << (m - 1).bit_length())
         return bool(self.small_kernel and psi.is_cuda and ryd.triton is not None and ryd.USE_TRITON
                     and 32 <= psi.shape[1] <= SMALL_DIM and mp * psi.shape[1] <= SMALL_ELEMS)
 
     def _propagate_rows(self, h, rows, psi, offsets_us):
+        """As _TurboBatch._propagate_rows, the small kernel taken whenever _small_ok (shared offsets not required)."""
         offsets_us = np.asarray(offsets_us, float)
         if self._small_ok(psi, offsets_us.shape[1]):
             return self._propagate_small(h, rows, psi, offsets_us)
@@ -468,7 +656,10 @@ class _TurboBatchV(_TurboBatch):
         """Reduced 2 x 2 density matrices of every qubit for every row (unnormalised psi): (rho00, rho11, rho01), each
         (R, n), rho01 = sum_x psi_x conj(psi_{x with bit i flipped}) over bit i = 0 (None if not requested).
         Populations come from |psi|^2 reduced over strided views (no copy of the state); a per-qubit einsum would copy
-        and permute the whole state n times (3x slower than the reference engine's jump at n = 18)."""
+        and permute the whole state n times (3x slower than the reference engine's jump at n = 18).
+        Qubit i (atom 0 = most significant bit): psi.view(R, 2^i, 2, 2^{n-1-i})[:, :, b] holds the amplitudes with
+        bit i = b, so rho_i[a, b] = sum over the other bits of psi(..a..) conj(psi(..b..)) (noisy_cheb._reduced);
+        rho00 = ||psi||^2 - rho11."""
         R, dim = psi.shape
         n = dim.bit_length() - 1
         p = psi.abs().square().double()
@@ -482,7 +673,11 @@ class _TurboBatchV(_TurboBatch):
 
     @staticmethod
     def _trace_with(op, rho00, rho11, rho01):
-        """Re Tr(op rho_i) for a 2 x 2 Hermitian op: (R, n)."""
+        """Re Tr(op rho_i) for a 2 x 2 Hermitian op: (R, n).
+
+        Tr(op rho) = op00 rho00 + op11 rho11 + op01 rho10 + op10 rho01, and for Hermitian op and rho the last two are
+        complex conjugates: 2 Re(op01 rho10) = 2 Re(op01 conj(rho01)). With op = L^dag L this is ||L(i) psi||^2 (jump
+        weights), with op = g_loc it is qubit i's share of <psi|G|psi>."""
         out = op[0, 0].real * rho00 + op[1, 1].real * rho11
         if rho01 is not None and abs(op[0, 1]) > 0:  # Tr(op rho) off-diagonal part: 2 Re(op_01 rho_10) = 2 Re(op_01 conj(rho_01))
             out = out + 2 * (op[0, 1] * rho01.conj()).real
@@ -495,6 +690,8 @@ class _TurboBatchV(_TurboBatch):
         return self._trace_with(g, rho00, rho11, rho01).sum(1)
 
     def _segment(self, groups, p, t, t1):
+        """noisy_cheb_fast._Batch._segment with Newton jump location (small registers on GPU) and all jumps of the
+        group applied by one _jump_batch; rows restart from their own jump time (per-row offsets on the next pass)."""
         done: dict = {}
         pending = {a: (rows, psi, np.full(len(rows), t)) for a, (rows, psi) in groups.items()}
         while pending:
@@ -511,6 +708,7 @@ class _TurboBatchV(_TurboBatch):
                 continue
             idx = np.nonzero(jumped)[0]
             jrows = [rows[k] for k in idx]
+            # norms[idx] = N(t1) <= r: the right end of each Newton bracket comes free from the end-of-segment check
             if self._small_ok(psi):  # Newton: more terms, but each iteration is one launch of the small kernel
                 tau, psi_tau = self._locate_newton(h, jrows, psi[idx], (t1 - t_rows[idx]) / 1000,
                                                    self.thresholds[jrows], norms[idx])
@@ -522,6 +720,17 @@ class _TurboBatchV(_TurboBatch):
         return {a: (rows, torch.cat(states)) for a, (rows, states) in done.items()}
 
     def _locate_newton(self, h, jrows, psi0, window_us, thresholds, n_end):
+        """Jump times tau (us from each row's start) and states there, by safeguarded Newton [9] on N(t) - r.
+
+        psi0: the jumping rows at their start, N(0) = n0 > r; window_us: segment lengths, N(window) = n_end <= r.
+        First guess: N(t) ~ n0 e^{-gamma t} through both ends, gamma = ln(n0 / n_end) / window, so
+        t = window ln(n0 / r) / ln(n0 / n_end) (exact for Pauli noise, G = g 1; else 0.5 window if not in (0, window)).
+        Iteration (all unconverged rows in one batched series from psi0 to their own t): N(t), N'(t) = -2 <G>; shrink
+        the bracket (N non-increasing: N > r -> lo = t, else hi = t); stop when |N - r| <= tol r or hi - lo <= btol
+        window; else t <- t - (N - r) / N', replaced by the midpoint (lo + hi) / 2 when not finite or outside
+        (lo, hi). N is analytic in t and N' = -2 <G> < 0 at a generic crossing, so Newton converges quadratically
+        near the root; the bracket and bisection fallback make it globally convergent. The accepted state is the one
+        computed at the accepted t (no extra series)."""
         J = len(jrows)
         window = np.asarray(window_us, float)
         lo, hi = np.zeros(J), window.copy()
@@ -566,7 +775,14 @@ class _TurboBatchV(_TurboBatch):
         return tau, psi_tau
 
     def _jump_batch(self, psi_tau, active, jrows):
-        """Apply one jump to every row: {new active mask: (indices into jrows, normalised states)}."""
+        """Apply one jump to every row: {new active mask: (indices into jrows, normalised states)}.
+
+        noisy_cheb._Model._jump for J rows at once: weights w[a, i n_ops + k] = max(Tr(L_k^dag L_k rho_i), 0) =
+        ||L_k(i) psi_a||^2 (unnormalised psi: ratios only), candidates (qubit, operator) row-major as the reference;
+        row a draws u from its own stream and takes the first candidate with cumsum(w) / sum(w) > u. Rows that drew the
+        same (i, k) are updated together: psi'(..b..) = sum_c L_bc psi(..c..) on qubit i. A leak (L: {g, r} -> x)
+        removes atom i: the remaining atoms carry sum_c L_xc psi(..c..), a state of half the dimension in another group.
+        self.model's (models[0]) operators and jump_ldl hold for every row (same Lindblad operators: _batch_key)."""
         model = self.model
         psi = psi_tau.to(torch.complex128)
         J, dim = psi.shape
@@ -583,6 +799,7 @@ class _TurboBatchV(_TurboBatch):
         new = torch.empty_like(psi)
         result: dict = {}
         leaks = []
+        # one strided update per distinct (qubit, operator) drawn, not per row
         for c in np.unique(choice):
             sub = np.nonzero(choice == c)[0]
             i, k = divmod(int(c), n_ops)
@@ -620,7 +837,11 @@ class _TurboBatchV(_TurboBatch):
 # ---------------------------------------------------------------- kernels
 
 def _rowwise_step(diag, up, dn, hop, pairs, n):
-    """step(cur, prev, out) on (R, 2^n) rows, row r with its own H~: diag (R, 2^n), up / dn (R, n), hop (R, P, 2)."""
+    """step(cur, prev, out) on (R, 2^n) rows, row r with its own H~: diag (R, 2^n), up / dn (R, n), hop (R, P, 2).
+
+    out = H~_r cur (prev None) or 2 H~_r cur - prev, row by row, with
+        (H~ v)(x) = diag(x) v(x) + sum_i [x_i = 0 ? dn_i : up_i] v(x ^ bit_i) + sum_p hop_p[x_i != x_j] v(x ^ bits_ij)
+    (noisy_cheb_fast._make_batched_step, whose amplitudes are scalars shared by all rows; here (R, 1) columns)."""
     R, dim = diag.shape
     device = diag.device
     differ = ref._parity_masks(pairs, n, device)  # built on the first torch step only
@@ -672,7 +893,11 @@ if ryd.triton is not None:
     def _rowwise_kernel(cur_ptr, prev_ptr, diag_ptr, up_ptr, dn_ptr, bits_ptr, hop_ptr, out_ptr, dim, n_pairs,
                         N_BITS: tl.constexpr, RECURSION: tl.constexpr, BLOCK_SIZE: tl.constexpr,
                         TILES: tl.constexpr):
-        """noisy_cheb_fast._batched_kernel with a per-row H~ (diag, up, dn, hop indexed by the row)."""
+        """noisy_cheb_fast._batched_kernel with a per-row H~ (diag, up, dn, hop indexed by the row).
+
+        Flat grid of R * TILES programs, program -> (row r, tile of BLOCK_SIZE basis states); one launch per
+        Chebyshev term. The only change from the shared kernel: the diagonal is read at the row's base offset and
+        the flip / pair amplitudes at r * N_BITS + i, r * n_pairs + p (an extra 2^n read per row and step)."""
         pid = tl.program_id(0)
         r = pid // TILES
         offs = (pid % TILES) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
@@ -716,10 +941,23 @@ if ryd.triton is not None:
         T_k of the row lives in this program's registers (own entries) and in two scratch rows of buf (read by the
         flips of other threads), with a block barrier after each store; the scratch loads are volatile and the
         kernel is launched without software pipelining (num_stages=1). ROW_H: H~ indexed by the row; COEF_ROW:
-        coef is (R, n_terms, MP), one table per row, else (n_terms, MP)."""
+        coef is (R, n_terms, MP), one table per row, else (n_terms, MP).
+
+        Layout of the program (a Triton block of DIM = 2^n lanes spread over the warps of one thread block [10]):
+          registers: the H~ diagonal (dr, di), T_{k-1} (cur), T_{k-2} (prev), the new T_k, and the MP x DIM
+            accumulators acc[m, x] = sum_{k' <= k} coef[k', m] T_k'(x) (complex as separate re / im arrays);
+          global scratch buf[r] (2 x DIM complex, stays in L1/L2): T_{k-1} published for the flips, since
+            (H~ T)(x) needs T(x ^ bit_i) and T(x ^ bits_ij), entries held by other threads. No explicit shared memory.
+        Loop over k = 1 .. K-1: read T_{k-1}'s flipped entries from buf[(k-1) % 2], form H~ T_{k-1}, then
+        T_k = 2 H~ T_{k-1} - T_{k-2} (T_1 = H~ T_0), add coef[k, :] (x) T_k to acc, store T_k to buf[k % 2], barrier.
+        Double buffering makes one barrier per term enough: buf[k % 2] is next written at k + 2, after the barrier
+        that ends k + 1, so no thread still reads it. The volatile loads keep the compiler from reusing values of buf
+        across the barrier. Cost per term: one read of the 2^n state per flip (cache-resident), no launch; out is
+        written once at the end, instead of fast's ring of BLOCK vectors and an addmm per flush."""
         r = tl.program_id(0).to(tl.int64)
         offs = tl.arange(0, DIM)
         moff = tl.arange(0, MP)
+        # base offsets (float units, re / im interleaved): state row, row H~ (or 0 if shared), coefficient table
         vb = 2 * r * DIM
         hb = vb if ROW_H else 0
         nb = r * N_BITS if ROW_H else 0
@@ -732,6 +970,7 @@ if ryd.triton is not None:
         cur_i = tl.load(psi_ptr + vb + 2 * offs + 1)
         c_r = tl.load(coef_ptr + 2 * (cb + moff))
         c_i = tl.load(coef_ptr + 2 * (cb + moff) + 1)
+        # k = 0: acc[m, :] = coef[0, m] T_0, T_0 = psi[r] (complex product written out in re / im)
         acc_r = c_r[:, None] * cur_r[None, :] - c_i[:, None] * cur_i[None, :]
         acc_i = c_r[:, None] * cur_i[None, :] + c_i[:, None] * cur_r[None, :]
         # T_{k-2}: unused at k = 1. Not initialised as `prev_r = cur_r`: Triton then merges the two loop-carried
@@ -744,8 +983,10 @@ if ryd.triton is not None:
         for k in range(1, n_terms):
             src_buf = a_buf + ((k - 1) % 2) * (2 * DIM)  # T_{k-1}; buffers alternate by parity (no carried pointers)
             dst_buf = a_buf + (k % 2) * (2 * DIM)
+            # (H~ T_{k-1})(x): diagonal from registers ...
             hr = dr * cur_r - di * cur_i
             hi = dr * cur_i + di * cur_r
+            # ... single-qubit flips: <x|H~|x ^ bit_i> = up_i if x_i = 1 (|1><0|), dn_i if x_i = 0 (|0><1|) ...
             for i in tl.static_range(N_BITS):
                 shift = N_BITS - 1 - i
                 src = offs ^ (1 << shift)
@@ -756,6 +997,7 @@ if ryd.triton is not None:
                 si = tl.load(src_buf + 2 * src + 1, volatile=True)
                 hr += kr * sr - ki * si
                 hi += kr * si + ki * sr
+            # ... pair flips: hop[1] where bits i, j differ (01 <-> 10), hop[0] where equal (00 <-> 11)
             for p in range(n_pairs):
                 bi = tl.load(bits_ptr + 2 * p)
                 bj = tl.load(bits_ptr + 2 * p + 1)
@@ -772,6 +1014,7 @@ if ryd.triton is not None:
             c_i = tl.load(coef_ptr + 2 * (cb + k * MP + moff) + 1)
             acc_r += c_r[:, None] * new_r[None, :] - c_i[:, None] * new_i[None, :]
             acc_i += c_r[:, None] * new_i[None, :] + c_i[:, None] * new_r[None, :]
+            # publish T_k for the flips of step k + 1; the barrier (__syncthreads) orders it before their loads
             tl.store(dst_buf + 2 * offs, new_r)
             tl.store(dst_buf + 2 * offs + 1, new_i)
             tl.debug_barrier()
@@ -779,6 +1022,7 @@ if ryd.triton is not None:
             prev_i = cur_i
             cur_r = new_r
             cur_i = new_i
+        # out[r, m, x] = acc[m, x]; e^{-i c s} is applied by the caller. last = ||T_{K-1}||^2 for the ellipse guard
         o = 2 * ((r * MP + moff[:, None]) * DIM + offs[None, :])
         tl.store(out_ptr + o, acc_r)
         tl.store(out_ptr + o + 1, acc_i)

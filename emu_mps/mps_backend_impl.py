@@ -22,7 +22,8 @@ from emu_base import (
     SequenceData,
     get_max_rss_cpu,
     get_max_rss_gpu,
-    HamiltonianType,
+    interaction_ops,
+    interaction_stack,
     is_evaluation_time,
 )
 from emu_base.math.brents_root_finding import BrentsRootFinder
@@ -176,42 +177,11 @@ class MPSBackendImpl:
         self.phi = pulser_data.phi[:, self.qubit_permutation]
         self.timestep_count: int = self.omega.shape[0]
 
-        # move to emu-base when emu-sv supports non-rydberg?
-        interaction_ops: torch.Tensor
-        if pulser_data.hamiltonian_type == HamiltonianType.Rydberg:
-            interaction_ops = torch.tensor(
-                [[[0.0, 0.0], [0.0, 1.0]]], dtype=torch.complex128
-            )
-        elif (
-            pulser_data.hamiltonian_type == HamiltonianType.XY
-            and pulser_data.interaction_matrix(self.target_times[0]).shape[0] == 3
-        ):
-            # Heisenberg mode, only reachable through _run_from_sequence_data:
-            # the stack is [Jxx, Jyy, Jzz] and
-            # H_int = ∑ᵢ﹤ⱼ Jxx[i,j]XᵢXⱼ + Jyy[i,j]YᵢYⱼ + Jzz[i,j]ZᵢZⱼ (Pauli matrices)
-            interaction_ops = torch.tensor(
-                [
-                    [[0.0, 1.0], [1.0, 0.0]],
-                    [[0.0, -1.0j], [1.0j, 0.0]],
-                    [[1.0, 0.0], [0.0, -1.0]],
-                ],
-                dtype=torch.complex128,
-            )
-        elif pulser_data.hamiltonian_type == HamiltonianType.XY:
-            interaction_ops = 2**0.5 * torch.tensor(
-                [
-                    [[0.0, 0.5], [0.5, 0.0]],
-                    [[0.0, -0.5j], [0.5j, 0.0]],
-                    [[2**-0.5, 0.0], [0.0, 0.0]],
-                ],
-                dtype=torch.complex128,
-            )
-        else:
-            raise ValueError(
-                f"Hamiltonian type {pulser_data.hamiltonian_type} is unknown."
-            )
-
-        self.interaction_ops = interaction_ops
+        # Heisenberg mode (a 3-layer stack [Jxx, Jyy, Jzz]) is only reachable
+        # through _run_from_sequence_data
+        self.interaction_ops = interaction_ops(
+            pulser_data.interaction_matrix(self.target_times[0]).shape[0]
+        )
         self.hamiltonian_type = pulser_data.hamiltonian_type
         self.time = time.time()
 
@@ -261,14 +231,7 @@ class MPSBackendImpl:
                 :, :, self.well_prepared_qubits_filter
             ]
 
-        if (
-            self.pulser_data.hamiltonian_type == HamiltonianType.XY
-            and matrix.shape[0] == 2
-        ):
-            # duplicate the XY interaction, because the XX and YY term
-            # are treated separately in make_H (a 3-stack is Heisenberg, kept as is)
-            matrix = torch.stack((matrix[0], matrix[0], matrix[1]))
-        return matrix
+        return interaction_stack(matrix)
 
     def __getstate__(self) -> dict:
         # Offloaded bath tensors are read on the CPU when pickling;

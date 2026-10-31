@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uvx black *)",
+      "Bash(uvx --from pyproject-flake8 pflake8 emu_sv/sv_backend.py)",
+      "Bash(uvx mypy *)",
+      "Bash(python -m pytest test/emu_sv -q -p no:cacheprovider)"
+    ]
+  }
+}

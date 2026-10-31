@@ -290,6 +290,12 @@ class DifferentiableStateVectorEvolution(torch.autograd.Function):
             gΩ = Tr( -i dt ∂H/∂Ω @ Vs @ dS @ Vg* )
         """
         omegas, deltas, phis, interaction_matrix, state = ctx.saved_tensors
+        # The gradients below take ∂H/∂Uᵢⱼ = nᵢnⱼ (Rydberg); an XY / Heisenberg stack would
+        # need the derivative of every layer, so fail rather than return wrong gradients.
+        if interaction_matrix.dim() == 3:
+            raise NotImplementedError(
+                "Gradients are only implemented for the Rydberg interaction."
+            )
         dt = ctx.dt
         tolerance = ctx.tolerance
         nqubits = len(omegas)

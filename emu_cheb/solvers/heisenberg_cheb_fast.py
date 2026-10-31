@@ -12,6 +12,20 @@ realization has Jxx or Jyy nonzero are applied: a nearest-neighbour chain costs 
 n (n - 1) / 2. A laser phase phi would add Y_i terms and make H complex: not supported (it is a gauge only when it
 commutes with the couplings, e.g. uniform phi and Jxx = Jyy).
 
+Action on the basis index x (atom i <-> bit b_i = n - 1 - i of x, value x_i; mask m_i = 1 << b_i; Y|0> = i|1>,
+Y|1> = -i|0>):
+    X_i |x> = |x ^ m_i>,    Z_i |x> = (1 - 2 x_i) |x>,    Y_i |x> = i (1 - 2 x_i) |x ^ m_i>,
+so Y_i Y_j |x> = -(1 - 2 x_i)(1 - 2 x_j) |x ^ m_i ^ m_j>: -1 if x_i = x_j, +1 otherwise, and
+    (Jxx X_i X_j + Jyy Y_i Y_j) |x> = (Jxx - Jyy or Jxx + Jyy) |x ^ m_i ^ m_j>    (bits equal or different).
+Flipping both bits keeps them equal or different, so the test can be made on either index: the matrix element is the
+same both ways (H real symmetric), and the kernel tests the output index. Z_i Z_j = 1 - 2 (x_i XOR x_j) and
+n_i = x_i give the diagonal E(x) (_fill_diagonal). The masks m_i and m_i ^ m_j are all distinct, so row x of H holds
+exactly n entries Omega_i / 2 and one entry Jxx -/+ Jyy per pair: Gershgorin's theorem puts the spectrum in
+[min_x E(x) - R, max_x E(x) + R], R = sum_i |Omega_i| / 2 + sum_pairs max(|Jxx - Jyy|, |Jxx + Jyy|), taken over the
+batch (one interval, hence one set of Chebyshev coefficients, for all realizations). One step reads 1 + n + P
+amplitudes per output amplitude (P pairs): cost O(R 2^n (n + P)), against O(R 2^n n) for rydberg_cheb_fast. The
+series itself (Jacobi-Anger coefficients, ring buffer, segments, Lanczos guard) is rydberg_cheb_fast's [1].
+
 Noise (evolve_noisy, evolve_noisy_rydberg). Pulser's dephasing (Lindblad operator sqrt(g/2) Z_i) and depolarizing
 (sqrt(g/4) X_i, Y_i, Z_i) noise, by quantum trajectories. For a Pauli operator L^dag L is proportional to the identity,
 so the no-jump Hamiltonian H - i/2 sum L^dag L is H plus a constant: between jumps the state evolves under the noiseless
@@ -21,12 +35,35 @@ to the Lindblad solution as 1 / sqrt(n_traj), with no time-step or truncation er
 Monte Carlo wave-function method of emu-mps reduces to for these operators. Relaxation (L = sqrt(g) sigma^-) is NOT
 supported: L^dag L = g n makes the no-jump Hamiltonian non-Hermitian (complex spectrum), outside the method. Shot-to-
 shot noise (amplitude, detuning, positions) needs no trajectories: one row of `evolve` per sample.
+Why the kicks can be drawn before the evolution [2, 3]: with L_k = sqrt(g_k) P_k (P_k a Pauli on one qubit),
+L_k^dag L_k = g_k, so the no-jump norm decays as e^{-Gamma t}, Gamma = sum_k g_k = n (g_X + g_Y + g_Z), whatever psi:
+the jump times are a Poisson process of rate Gamma, and the channel k is chosen with probability ||L_k psi||^2 / sum =
+g_k / Gamma, again independent of psi. P_k is unitary, so the renormalized state after a jump is P_k psi exactly.
+Equivalently, the Lindbladian is L0 + K - Gamma with L0 rho = -i[H, rho] and K rho = sum_k g_k P_k rho P_k; the Dyson
+series of e^{(L0 + K - Gamma) t} in powers of K, sum_m e^{-Gamma t} int_{t_1 < ... < t_m} e^{L0 (t - t_m)} K ... K
+e^{L0 t_1}, is term by term the expectation over Poisson histories of m kicks: the trajectory mean is the Lindblad
+solution, with sampling error only. The propagator between kicks is e^{-i H t} (the constant -i Gamma / 2 only
+rescales the norm, and renormalization removes it), so H~ stays Hermitian, its spectrum in [-1, 1]: the Chebyshev
+bound |T_k| <= rho^k holds with rho = 1, and neither the Bessel cut nor the guard needs the ellipse widening that a
+non-Hermitian H_eff requires (noisy_cheb_*). Cost per trajectory: one series per interval between kicks, each about
+w tau + O((w tau)^(1/3)) steps for an interval of length tau, so ~w t_max + (kicks + 1) O((w tau)^(1/3)) in total,
+doubled once psi is complex (its real and imaginary parts run as two real series).
 The Rydberg Hamiltonian of rydberg_cheb_fast is a Heisenberg one: with n = (1 - Z) / 2,
 sum_{i<j} J_ij n_i n_j = sum_{i<j} J_ij / 4 Z_i Z_j + sum_i (sum_j J_ij / 2) n_i - sum_{i<j} J_ij / 4 (rydberg_as_heisenberg),
-equal up to a constant, i.e. a global phase: probabilities are identical.
+equal up to a constant, i.e. a global phase: probabilities are identical. (Proof: n_i n_j = (1 - Z_i - Z_j
++ Z_i Z_j) / 4 and -Z_i / 4 = n_i / 2 - 1 / 4; summing over i < j with J symmetric, each n_i collects
+sum_{j != i} J_ij / 2.)
 For general noise (relaxation, eff_noise, leakage, SPAM, shot-to-shot), pulses and local control, use
 noisy_cheb_turbo (see emu_cheb/solvers/README.md); evolve_noisy here is the earlier Pauli-only version and stays as it is.
 Self-check: python -m emu_cheb.solvers.heisenberg_cheb_fast (dense matrix exponentials and Lindblad superoperators, CPU).
+
+References:
+    [1] H. Tal-Ezer and R. Kosloff, An accurate and efficient scheme for propagating the time dependent Schroedinger
+        equation, J. Chem. Phys. 81, 3967 (1984).
+    [2] J. Dalibard, Y. Castin and K. Mølmer, Wave-function approach to dissipative processes in quantum optics,
+        Phys. Rev. Lett. 68, 580 (1992).
+    [3] M. B. Plenio and P. L. Knight, The quantum-jump approach to dissipative dynamics in quantum optics,
+        Rev. Mod. Phys. 70, 101 (1998).
 """
 from __future__ import annotations
 
@@ -49,22 +86,27 @@ if triton is not None:
     def _step_kernel(cur_ptr, prev_ptr, diag_ptr, w_ptr, bits_ptr, hop_ptr, out_ptr, dim, n_pairs,
                      N_BITS: tl.constexpr, RECURSION: tl.constexpr, BLOCK: tl.constexpr, TILES: tl.constexpr):
         """rydberg_cheb_fast._step_kernel plus the pair flips: pair p flips bits (bits[p, 0], bits[p, 1]) with
-        amplitude hop[r, p, 0] if they are equal, hop[r, p, 1] if they differ."""
+        amplitude hop[r, p, 0] if they are equal, hop[r, p, 1] if they differ.
+
+        One program computes BLOCK consecutive output amplitudes x of realization r as a gather,
+        (H~ cur)[x] = d[x] cur[x] + sum_i w_i cur[x ^ m_i] + sum_p hop_p(x) cur[x ^ m_i ^ m_j] (module docstring):
+        every term reads cur at a flipped index, so no atomic writes are needed."""
         pid = tl.program_id(0)
-        r = pid // TILES
+        r = pid // TILES  # grid: R realizations x TILES tiles of BLOCK amplitudes
         offs = (pid % TILES) * BLOCK + tl.arange(0, BLOCK)
-        base = r.to(tl.int64) * dim
+        base = r.to(tl.int64) * dim  # int64: r 2^n can exceed 2^31
         acc = tl.load(diag_ptr + base + offs) * tl.load(cur_ptr + base + offs)
-        for i in tl.static_range(N_BITS):
+        for i in tl.static_range(N_BITS):  # Omega_i / (2 w) X_i: flip the bit n - 1 - i of atom i
             acc += tl.load(w_ptr + r * N_BITS + i) * tl.load(cur_ptr + base + (offs ^ (1 << (N_BITS - 1 - i))))
         for p in range(n_pairs):
             bi = tl.load(bits_ptr + 2 * p)
             bj = tl.load(bits_ptr + 2 * p + 1)
-            same = tl.load(hop_ptr + 2 * (r * n_pairs + p))
-            differ = tl.load(hop_ptr + 2 * (r * n_pairs + p) + 1)
+            same = tl.load(hop_ptr + 2 * (r * n_pairs + p))  # (Jxx - Jyy) / w: YY = -1 on 00, 11
+            differ = tl.load(hop_ptr + 2 * (r * n_pairs + p) + 1)  # (Jxx + Jyy) / w: YY = +1 on 01, 10
+            # bit i XOR bit j of x; a double flip keeps it, so testing x or x ^ m_i ^ m_j is the same
             amplitude = tl.where(((offs >> bi) ^ (offs >> bj)) & 1 == 1, differ, same)
             acc += amplitude * tl.load(cur_ptr + base + (offs ^ ((1 << bi) | (1 << bj))))
-        if RECURSION:
+        if RECURSION:  # T_{k+1} = 2 H~ T_k - T_{k-1}, fused: one pass over memory per term
             acc = 2.0 * acc - tl.load(prev_ptr + base + offs)
         tl.store(out_ptr + base + offs, acc)
 
@@ -106,8 +148,11 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
     dtype = torch.float64 if output == "probabilities" else torch.complex128
     result, matvecs, max_norm2, norm_dev = None, 0, 0.0, 0.0
     for j0, j1 in segments:
+        # each segment restarts from |0...0> at t = 0 (Bessel arguments w t_j): no state is carried between segments
         acc, n_terms, norm2 = ryd._series(step, n_real, dim, half_width * times[j0:j1], block, device)
         matvecs += n_terms - 1
+        # Guard of rydberg_cheb_fast: ||T_k|| <= ||T_0|| = 1 when [c - w, c + w] holds the spectrum; NaN (x != x)
+        # propagates and fails the test below as well
         max_norm2 = float("nan") if norm2 != norm2 else max(max_norm2, norm2)
         if not max_norm2 <= 1 + GROWTH_TOL:
             del acc
@@ -118,7 +163,9 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         psi = torch.view_as_complex(z)
         phases = ryd._phases(center, times[j0:j1])
         for j in range(j1 - j0):
+            # |psi|^2 = Re^2 + Im^2 of the series: the global phase e^{-i c t} has modulus 1 and is not needed
             p = z[:, j, 0].square().addcmul_(z[:, j, 1], z[:, j, 1])
+            # e^{-iHt} is unitary: sum_x P(x) - 1 per realization measures truncation and round-off together
             dev = float((p.view(n_real, dim).sum(1) - 1).abs().max())
             norm_dev = max(norm_dev, dev if dev == dev else float("inf"))
             target = result[j0 + j].view(rows)
@@ -204,7 +251,12 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
     counters = dict(matvecs=0, kicks=0, segments=0, norm_dev=0.0)
 
     def propagate(psi, offsets):
-        """States (m, 2^n) at t0 + offsets from psi (2^n,) at t0: two real series (Re psi, Im psi), H being real."""
+        """States (m, 2^n) at t0 + offsets from psi (2^n,) at t0: two real series (Re psi, Im psi), H being real.
+
+        T_k(H~) is a real matrix, so e^{-iHt} psi = e^{-iHt} Re psi + i e^{-iHt} Im psi, each from a real series of
+        ryd._series with T_0 = Re psi or Im psi (norm <= 1, as the guard needs). A zero part is skipped: the
+        initial basis state, and states that stay real, cost one series. The Gershgorin fallback rebuilds `ham` for the
+        rest of the run; segments already accepted under the Lanczos interval passed the guard and are kept."""
         nonlocal ham
         while True:
             out = torch.zeros(len(offsets), dim, dtype=torch.complex128, device=device)
@@ -217,7 +269,7 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
                 counters["matvecs"] += n_terms - 1
                 if not norm2 <= 1 + GROWTH_TOL:
                     break
-                out += factor * torch.view_as_complex(acc.view(dim, len(offsets), 2)).T
+                out += factor * torch.view_as_complex(acc.view(dim, len(offsets), 2)).T  # (Re, Im) pairs -> complex
                 del acc
             if norm2 <= 1 + GROWTH_TOL:
                 break
@@ -227,10 +279,12 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
             del out, ham
             ham = _hamiltonian(J, omega, delta, device, "gershgorin")
         counters["segments"] += 1
+        # e^{-i c (t - t0)}: a global phase, irrelevant to P, but kept so that psi is the true state at every time
         phases = torch.tensor(ryd._phases(ham.center, offsets), dtype=torch.complex128, device=device)
         return out.mul_(phases[:, None])
 
     # kick rates per qubit of X, Y, Z: dephasing sqrt(g/2) Z -> g/2; depolarizing sqrt(g/4) X, Y, Z -> g/4 each
+    # (rate of L = sqrt(g) P is ||L psi||^2 = g; the Z rates add because both channels kick with the same operator)
     pauli_rates = np.array([depolarizing_rate / 4, depolarizing_rate / 4, dephasing_rate / 2 + depolarizing_rate / 4])
     rng = np.random.default_rng(seed)
     mean = torch.zeros(T, dim, dtype=torch.float64, device=device)
@@ -242,8 +296,12 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
         psi = torch.zeros(dim, dtype=torch.complex128, device=device)
         psi[initial_state] = 1.0
         t0, j = 0.0, 0
+        # One series per interval between kicks [t0, t_kick], with every output time inside it as a coefficient set;
+        # the sentinel kick at infinity flushes the outputs after the last kick. Outputs at t == t_kick come first
+        # (side="right"), as in the dense self-check: a kick at t acts just after t.
         for t_kick, qubit, pauli in kicks + [(np.inf, 0, 0)]:
             j1 = j + int(np.searchsorted(times[j:], t_kick, side="right"))  # outputs before the kick
+            # offsets from t0: outputs j..j1-1, then the kick time (dropped for the sentinel)
             offsets = np.append(times[j:j1], t_kick)[:j1 - j + (t_kick < np.inf)] - t0
             if not len(offsets):
                 break
@@ -257,9 +315,9 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
                 break
             psi = states[-1].clone()
             del states
-            _apply_pauli(psi, qubit, pauli)
+            _apply_pauli(psi, qubit, pauli)  # the jump: P psi is already normalized (P unitary)
             t0 = t_kick
-        mean += P
+        mean += P  # E[|psi_traj><psi_traj|] = rho (module docstring): its diagonal is the mean of |psi|^2
         occupations[r] = moments(P, n)[0].cpu()
         del P
     mean /= n_traj
@@ -274,7 +332,10 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
 def rydberg_as_heisenberg(J: np.ndarray, omega: np.ndarray, delta: np.ndarray) -> tuple[np.ndarray, np.ndarray,
                                                                                          np.ndarray]:
     """(J3, omega, delta') of the Heisenberg H equal to the Rydberg H of rydberg_cheb_fast plus sum_{i<j} J_ij / 4:
-    Jxx = Jyy = 0, Jzz = J / 4, delta'_i = delta_i - sum_j J_ij / 2. J (..., n, n) -> J3 (..., 3, n, n)."""
+    Jxx = Jyy = 0, Jzz = J / 4, delta'_i = delta_i - sum_j J_ij / 2. J (..., n, n) -> J3 (..., 3, n, n).
+
+    From n = (1 - Z) / 2: J n_i n_j = J/4 Z_i Z_j + J/2 (n_i + n_j) - J/4, so the interaction adds sum_j J_ij / 2 to the
+    coefficient of n_i, i.e. -sum_j J_ij / 2 to delta_i (J symmetric, zero diagonal: J.sum(-1) sums over j != i)."""
     J, delta = np.asarray(J, float), np.asarray(delta, float)
     zero = np.zeros_like(J)
     return np.stack([zero, zero, J / 4], -3), np.asarray(omega, float), delta - J.sum(-1) / 2
@@ -283,7 +344,10 @@ def rydberg_as_heisenberg(J: np.ndarray, omega: np.ndarray, delta: np.ndarray) -
 def evolve_noisy_rydberg(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequence[float],
                          **kwargs) -> tuple[torch.Tensor, torch.Tensor]:
     """evolve_noisy for the Rydberg H of rydberg_cheb_fast: J (n, n) = C6 / r^6 (rad/us), omega, delta (n,).
-    Pauli noise is the same in the pulser (r, g) basis and here (Z and Y change sign, which a Lindblad term ignores)."""
+    Pauli noise is the same in the pulser (r, g) basis and here (Z and Y change sign, which a Lindblad term ignores).
+
+    The change of basis swaps the two levels, U = X on every qubit: X Z X = -Z, X Y X = -Y, X X X = X, and
+    L rho L^dag is unchanged by L -> -L."""
     return evolve_noisy(*rydberg_as_heisenberg(J, omega, delta), times_us, **kwargs)
 
 
@@ -332,6 +396,7 @@ def _hamiltonian(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, device: to
     n_real, n = omega.shape
     dim = 2 ** n
     # Pair flips (i < j) present in some realization; amplitudes (R, P, 2): [Jxx - Jyy (equal bits), Jxx + Jyy].
+    # One pair list for the batch (the kernel loops over it for every row); a realization without the pair gets 0.
     pairs = np.argwhere(np.triu(np.abs(J[:, 0]) + np.abs(J[:, 1]), 1).max(0) > 0)
     J_t, omega_t, delta_t = (torch.as_tensor(x, device=device) for x in (J, omega, delta))
     pi, pj = (torch.as_tensor(pairs[:, k], device=device) for k in (0, 1))
@@ -341,8 +406,10 @@ def _hamiltonian(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, device: to
     # Diagonal E(x) and Gershgorin bounds (each pair flip puts one entry, |Jxx -/+ Jyy|, in every row).
     diagonal = torch.empty(n_real, dim, dtype=torch.float64, device=device)
     _fill_diagonal(diagonal, J_t[:, 2], delta_t)
+    # Row x has n entries Omega_i / 2 and, per pair, one entry: Jxx - Jyy or Jxx + Jyy depending on x. The max of the
+    # two bounds every row; min/max of the diagonal minus/plus the largest radius bound every Gershgorin disc.
     radius = (0.5 * omega_t).abs().sum(1) + hop.abs().amax(2).sum(1)
-    e_min = float((diagonal.min(1).values - radius).min())
+    e_min = float((diagonal.min(1).values - radius).min())  # over realizations too: one interval for the batch
     e_max = float((diagonal.max(1).values + radius).max())
     center, half_width = 0.5 * (e_max + e_min), 0.5 * (e_max - e_min)
     if half_width == 0:
@@ -354,10 +421,11 @@ def _hamiltonian(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, device: to
 
     lanczos_matvecs = 0
     if bounds == "lanczos":
+        # Ritz values of H~ (Gershgorin-scaled), widened by 1 % of their half-width: guarded, see rydberg_cheb_fast
         lo, hi, lanczos_matvecs = ryd._lanczos_interval(step, n_real, dim, device)
         margin = ryd.LANCZOS_MARGIN * 0.5 * (hi - lo)
         lo, hi = max(lo - margin, -1.0), min(hi + margin, 1.0)  # never wider than Gershgorin
-        center, half_width = center + half_width * 0.5 * (hi + lo), half_width * 0.5 * (hi - lo)
+        center, half_width = center + half_width * 0.5 * (hi + lo), half_width * 0.5 * (hi - lo)  # [lo, hi] -> H units
         _fill_diagonal(diagonal, J_t[:, 2], delta_t)  # rebuilt, in place (`step` keeps its pointers): H~ rounded once
         diagonal.sub_(center).div_(half_width)
         scaled_omega.copy_(0.5 * omega_t / half_width)
@@ -369,7 +437,11 @@ def _hamiltonian(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, device: to
 
 def _draw_kicks(rng: np.random.Generator, pauli_rates: np.ndarray, n: int, t_max: float) -> list[tuple[float, int, int]]:
     """Kicks (time, qubit, Pauli 0/1/2 = X/Y/Z) of one trajectory: Poisson process on [0, t_max] of rate
-    n sum(pauli_rates), uniform qubit, Pauli with probabilities proportional to pauli_rates. Sorted by time."""
+    n sum(pauli_rates), uniform qubit, Pauli with probabilities proportional to pauli_rates. Sorted by time.
+
+    Sampled as count ~ Poisson(Gamma t_max), then times i.i.d. uniform and sorted: given its count, a homogeneous
+    Poisson process is a set of uniform points. The n qubits share the rates, hence the uniform qubit. Valid because the
+    jump statistics do not depend on psi (module docstring)."""
     total = pauli_rates.sum()
     if total == 0:
         return []
@@ -382,12 +454,12 @@ def _draw_kicks(rng: np.random.Generator, pauli_rates: np.ndarray, n: int, t_max
 
 def _apply_pauli(psi: torch.Tensor, qubit: int, pauli: int) -> None:
     """psi (2^n,) <- P_qubit psi in place, P = X, Y, Z for pauli = 0, 1, 2 (atom i <-> bit n - 1 - i); Y = i X Z."""
-    v = psi.view(2 ** qubit, 2, -1)
-    if pauli >= 1:
+    v = psi.view(2 ** qubit, 2, -1)  # axis 1 = bit n - 1 - qubit: the qubit's own index (row-major, atom 0 first)
+    if pauli >= 1:  # Z (for Y and Z): -1 on |1>
         v[:, 1].neg_()
-    if pauli <= 1:
+    if pauli <= 1:  # X (for X and Y): swap |0> and |1>; flip returns a copy, so no aliasing
         v.copy_(v.flip(1))
-    if pauli == 1:
+    if pauli == 1:  # Y = i X Z: [[0, -i], [i, 0]] = i [[0, 1], [1, 0]] [[1, 0], [0, -1]]
         psi.mul_(1j)
 
 
@@ -399,6 +471,7 @@ def _fill_diagonal(diagonal: torch.Tensor, Jzz: torch.Tensor, delta: torch.Tenso
     for i in range(n):
         diagonal -= delta[:, i:i + 1] * occupied[i]
         for j in range(i):
+            # z_i z_j = (1 - 2 x_i)(1 - 2 x_j) = +1 if x_i = x_j, -1 otherwise; Jzz[j, i], j < i: upper triangle
             diagonal += Jzz[:, j, i:i + 1] * (1 - 2 * (occupied[i] ^ occupied[j]).double())
 
 
@@ -407,17 +480,20 @@ def _make_step(scaled_diagonal: torch.Tensor, scaled_omega: torch.Tensor, scaled
     """step(cur, prev, out) of rydberg_cheb_fast._make_step, with the pair flips of scaled_hop (R, P, 2)."""
     n_real, dim = scaled_diagonal.shape
     device = scaled_diagonal.device
+    # atom i is bit n - 1 - i (atom 0 = most significant); i < j gives bi > bj
     bits = torch.as_tensor(n - 1 - pairs, dtype=torch.int32, device=device).contiguous()  # (P, 2) bit positions
 
     def torch_step(cur, prev, out):
         # ponytail: recomputes the pair parities each step (~3 extra temporaries beyond the planner's); fallback only
         index = torch.arange(dim, device=device)
         y = scaled_diagonal * cur
+        # In the row-major view (2^i, 2, rest) the axis of size 2 is the bit of atom i: flipping it is X_i.
         for i in range(n):
             y.addcmul_(scaled_omega[:, i:i + 1], cur.view(n_real, 2 ** i, 2, -1).flip(2).reshape(n_real, dim))
         for p, (i, j) in enumerate(pairs.tolist()):
+            # (2^i, 2, 2^(j-i-1), 2, rest): axes 2 and 4 are the bits of atoms i < j; flipping both is X_i X_j
             flipped = cur.view(n_real, 2 ** i, 2, 2 ** (j - i - 1), 2, -1).flip((2, 4)).reshape(n_real, dim)
-            differ = ((index >> (n - 1 - i)) ^ (index >> (n - 1 - j))) & 1 == 1
+            differ = ((index >> (n - 1 - i)) ^ (index >> (n - 1 - j))) & 1 == 1  # bits of x differ: Jxx + Jyy
             y.addcmul_(torch.where(differ, scaled_hop[:, p, 1:], scaled_hop[:, p, :1]), flipped)
         if prev is None:
             out.copy_(y)

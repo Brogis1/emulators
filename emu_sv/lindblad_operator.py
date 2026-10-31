@@ -1,6 +1,11 @@
 import torch
 from emu_base import compute_noise_from_lindbladians, matmul_2x2_with_batched
 from emu_sv.density_matrix_state import DensityMatrix
+from emu_sv.hamiltonian import (
+    add_interaction_diagonal,
+    apply_pair_operators,
+    pair_operators,
+)
 
 dtype = torch.complex128
 sigmax = torch.tensor([[0.0, 1.0], [1.0, 0.0]], dtype=dtype)
@@ -66,6 +71,7 @@ class RydbergLindbladian:
         self.complex = self.phis.any()
 
         self.diag: torch.Tensor = self._create_diagonal()
+        self.pairs = pair_operators(interaction_matrix, device)  # empty for Rydberg
 
     def _create_diagonal(self) -> torch.Tensor:
         """
@@ -75,16 +81,9 @@ class RydbergLindbladian:
             H.diag =  ∑ᵢ﹥ⱼUᵢⱼnᵢnⱼ
         """
         diag = torch.zeros(2**self.nqubits, dtype=dtype, device=self.device)
-
-        for i in range(self.nqubits):
-            diag = diag.view(2**i, 2, -1)
-            i_fixed = diag[:, 1, :]
-            for j in range(i + 1, self.nqubits):
-                i_fixed = i_fixed.view(2**i, 2 ** (j - i - 1), 2, -1)
-                # replacing i_j_fixed by i_fixed breaks the code :)
-                i_j_fixed = i_fixed[:, :, 1, :]
-                i_j_fixed += self.interaction_matrix[i, j]
-        return diag.view(-1)
+        # Same helper as RydbergHamiltonian (formerly a copy of its Uᵢⱼ nᵢnⱼ loop).
+        add_interaction_diagonal(diag, self.interaction_matrix)
+        return diag
 
     def apply_local_op_to_density_matrix(
         self,
@@ -172,8 +171,14 @@ class RydbergLindbladian:
         return omega * complex_part - delta * n + lindblad_ops.to(self.device)
 
     def _apply_interaction_terms(self, density_matrix: torch.Tensor) -> torch.Tensor:
-        """Apply the interaction terms ∑ᵢⱼ Uᵢⱼ nᵢ nⱼ to the density matrix."""
-        return self.diag.view(-1, 1) * density_matrix
+        """Apply the interaction terms ∑ᵢⱼ Uᵢⱼ nᵢ nⱼ (or the XY / Heisenberg stack) to
+        the density matrix."""
+        result = self.diag.view(-1, 1) * density_matrix
+        # H ρ for the flip terms, acting on the rows of ρ as on a state vector. Every
+        # Mₖ[i,j] OₖᵢOₖⱼ is Hermitian (real Mₖ, Hermitian Oₖ), so __matmul__'s
+        # Heff - Heff^† = [H, ρ] + ... (ρH = (Hρ)^†) still holds; the jump terms are untouched.
+        apply_pair_operators(result, density_matrix, self.pairs)
+        return result
 
     def __matmul__(self, density_matrix: torch.Tensor) -> torch.Tensor:
         """Apply the i*RydbergLindbladian operator to the density matrix ρ

@@ -10,7 +10,11 @@ Optimizations:
    long), the root of the norm interpolant, one short series to the jump time (as noisy_cheb).
 3. Coefficient cache: segments of equal length share their Bessel tables.
 4. Optional single precision (single=True, complex64): for statistics-level runs (round-off ~1e-6, far below the
-   statistical error); complex128 by default.
+   statistical error); complex128 by default. H~, the T_k psi, the coefficients and the sums are rounded to
+   eps = 6e-8; a series of K ~ w s terms leaves ~1e-7-1e-6 in psi and in the norms. The jump time moves by that
+   relative amount, a jump decision differs from complex128 only when N(t1) lies that close to r (probability ~1e-6
+   per segment), and the jump choice itself runs in complex128 on the rounded state. Half the bytes per step: the
+   step kernel, memory-bound from n ~ 18, runs up to ~1.9x faster.
 Random numbers: one numpy stream per trajectory (SeedSequence(seed).spawn), consumed as noisy_cheb's
 _Model.trajectory (threshold; per jump: operator choice, new threshold). In complex128 a trajectory is therefore the
 same as noisy_cheb's with that stream, whatever the batch: the self-check verifies it, plus the Lindblad limit.
@@ -23,6 +27,42 @@ Usage: as noisy_cheb (same arguments and results), plus single / max_batch / mem
     res = noisy_cheb_fast.simulate(seq, noise_model, n_trajectories=5000, eval_fractions=fractions, device="cuda")
 Batching only helps when samples are identical (Lindblad-only noise); for shot-to-shot noise use noisy_cheb_turbo.
 Self-check: python -m emu_cheb.solvers.noisy_cheb_fast (CPU, 3 atoms).
+
+Why the trajectories are noisy_cheb's (the physics, H_eff = H - i G, G = 1/2 sum L^dag L, the jump rule and the
+non-Hermitian Chebyshev series, is derived in noisy_cheb and not repeated here):
+* Any segmentation gives the same states. Both engines compute psi(t0 + s) = e^{-i c s} sum_k c_k(w s) T_k(H~) psi(t0),
+  c_k(a) = (2 - [k = 0]) (-i)^k J_k(a), cut where |J_k| rho^k < 1e-16 [3, 4]. The sum is e^{-i H_eff s} psi(t0) for
+  any s and any interval [c - w, c + w] that encloses the numerical range, so longer segments (item 2) and a wider
+  common interval (item 5) change psi only by round-off (measured <= 2e-14 against noisy_cheb).
+* The end value decides whether a jump happened. d ||psi||^2 / dt = -2 <psi|G|psi> <= 0 (G >= 0), so the norm is
+  non-increasing and the first time it reaches the threshold r lies in [t0, t1] iff ||psi(t1)||^2 <= r [1, 2]. A row
+  with ||psi(t1)||^2 > r did not jump, whatever happened inside, and needs no probe: one coefficient column per row.
+* The jump time is noisy_cheb's. A row that crossed is propagated again from its own t0 to Chebyshev-Lobatto probes.
+  A window longer than noisy_cheb's segment cap (w * window > PROBES_MAX - PROBES_MIN) is only bracketed: the
+  crossing lies between the last probe above r and the first one below (monotone norm: exact), and that bracket is
+  probed again. A short window gets noisy_cheb's probe count M + 1 = PROBES_MIN + ceil(w * window) + 1 and its root of
+  the barycentric interpolant of the norm [5]. The nodes differ from noisy_cheb's (other window), so tau agrees to the
+  interpolation error, ~1e-13 in the norm (stats["jump_norm_dev"] = max |N(tau) - r|), not bit for bit.
+* Same random numbers, same jump. Row b reads only its own stream, in noisy_cheb's order, and the jump is
+  noisy_cheb._Model._jump on the row's state in complex128: same operator, same new threshold.
+Cost per segment of length s (K ~ w s + O((w s)^{1/3}) terms, R rows of D = 2^n amplitudes): K step launches on the
+(R, D) block instead of R K single-row launches; one (1 x K) @ (K x R D) product per ring instead of noisy_cheb's
+R products of (M + 1) x K with M ~ 16 + w s probes; segments end only at output times and piece boundaries, not every
+48 / w us. A jump adds one probed series over the row's window (plus a bracketing pass when it is long), one short
+series to tau, and a restart from tau to t1.
+
+References:
+[1] J. Dalibard, Y. Castin & K. Mølmer, Wave-function approach to dissipative processes in quantum optics, Phys. Rev.
+    Lett. 68, 580 (1992).
+[2] M. B. Plenio & P. L. Knight, The quantum-jump approach to dissipative dynamics in quantum optics, Rev. Mod. Phys.
+    70, 101 (1998).
+[3] H. Tal-Ezer & R. Kosloff, An accurate and efficient scheme for propagating the time dependent Schrödinger
+    equation, J. Chem. Phys. 81, 3967 (1984).
+[4] M. Crouzeix & C. Palencia, The numerical range is a (1 + sqrt 2)-spectral set, SIAM J. Matrix Anal. Appl. 38, 649
+    (2017).
+[5] J.-P. Berrut & L. N. Trefethen, Barycentric Lagrange interpolation, SIAM Rev. 46, 501 (2004).
+[6] P. Tillet, H. T. Kung & D. Cox, Triton: an intermediate language and compiler for tiled neural network
+    computations, Proc. 3rd ACM SIGPLAN Int. Workshop on Machine Learning and Programming Languages (MAPL 2019), p. 10.
 """
 from __future__ import annotations
 
@@ -36,6 +76,10 @@ import torch
 from . import noisy_cheb as ref
 from . import rydberg_cheb_fast as ryd
 
+# Memory per row, in vectors of 2^n amplitudes, at the peak (a pass of _locate): the Chebyshev ring of _propagate
+# (BLOCK vectors T_k, T_{k+1}, ...), the probe accumulators (PROBES_MAX + 1 columns at most), and a few states alive
+# beside them (the group's psi, its segment-end states, the jumped rows' start, bracket and tau states). The batch
+# size is the memory budget divided by this (run_sequence_data); H~ itself is shared by all rows and not counted.
 BLOCK = 32  # ring length (vectors per row)
 ROW_VECTORS = BLOCK + ref.PROBES_MAX + 8  # complex vectors per row at the peak (ring, probe accumulators, states)
 
@@ -77,6 +121,8 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     device = torch.device(device)
     dtype = torch.complex64 if single else torch.complex128
     sds = list(sequences)
+    # one independent stream per trajectory (SeedSequence.spawn): a trajectory's random numbers do not depend on the
+    # batch or row it lands in, so batch size and memory budget cannot change any result
     streams = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(len(sds))]
     stats = dict(trajectories=0, jumps=0, leaks=0, segments=0, matvecs=0, row_matvecs=0, jump_norm_dev=0.0,
                  max_growth=0.0, batches=0)
@@ -91,10 +137,14 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     out = None
     i = 0
     while i < len(sds):
+        # samples sharing H: PulserData yields `reps` SequenceData per noisy sample with the very same omega, delta,
+        # phi tensors and interaction callable, so identical drive objects (+ the same bad atoms) mean an identical
+        # _Model; a run of consecutive such samples (Lindblad-only noise: all of them) becomes one batch
         key = (id(sds[i].omega), id(sds[i].delta), id(sds[i].phi), sds[i].bad_atoms)
         model = ref._Model(sds[i], device)
         times_ns = model.output_times(eval_fractions)
         dim = 2 ** int(model.good.sum())
+        # rows that fit: budget / (ROW_VECTORS vectors x 2^n amplitudes x 8 or 16 bytes); leaks only shrink rows
         r_max = max(1, int(memory_bytes / (ROW_VECTORS * dim * (8 if single else 16))))
         if max_batch:
             r_max = min(r_max, max_batch)
@@ -105,6 +155,8 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
         batch = _Batch(model, times_ns, streams[i:j], dtype, stats, initial_state)
         batch.on_state, batch.ids = on_state, list(range(i, j))
         part = batch.run()
+        # P and <n_i n_j> are sums over rows (divided by the trajectory count below); per-trajectory <n_i> and leak
+        # flags are concatenated in sample order (batches are consecutive runs i..j-1)
         out = part if out is None else {k: (out[k] + part[k] if k in ("P", "corr") else torch.cat([out[k], part[k]]))
                                         for k in out}
         stats["trajectories"] += j - i
@@ -116,7 +168,12 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
 
 
 class _Batch:
-    """R trajectories of one _Model, advanced segment by segment (all rows reach every segment end together)."""
+    """R trajectories of one _Model, advanced segment by segment (all rows reach every segment end together).
+
+    Layout: the states of a group of rows are one (R_g, 2^n) tensor, row b = trajectory b (noisy_cheb's psi). All rows
+    of a group have the same active atoms, hence the same H~ (one step kernel, one spectral interval); rows differ
+    only by their state, threshold self.thresholds[b], random stream self.rngs[b] and, after a jump inside the current
+    segment, their own start time. A leak moves a row to the group of its new active set (smaller 2^n)."""
 
     on_state = None  # optional hook on the states at the output times (noisy_cheb.run_sequence_data), set by the caller
     ids = None  # index into the caller's samples of every row (for on_state)
@@ -132,6 +189,7 @@ class _Batch:
         """H~ of piece p (noisy_cheb._build's H~, with (center, w) shared by all pieces of this set of active atoms:
         the union of their intervals) and its batched step in self.dtype. The interaction part (diagonal, pair
         flips) is built once per coupling matrix; a piece only adds -sum delta_i n_i, Omega and phi."""
+        # cache bounded as noisy_cheb._Model.ham: an entry holds ~3 complex 2^n vectors (48 bytes per amplitude)
         key = (p, active)
         if key not in self._hams:
             if len(self._hams) >= ref._cache_entries(48 * 2 ** int(sum(active))):
@@ -140,9 +198,17 @@ class _Batch:
         return self._hams[key]
 
     def _interaction(self, p, active):
-        """(bits, interaction diagonal, pairs, hop) of piece p's coupling matrix, cached per (matrix, active)."""
+        """(bits, interaction diagonal, pairs, hop) of piece p's coupling matrix, cached per (matrix, active).
+
+        The terms sum_k sum_{i<j} M_k[i,j] O_k(i) O_k(j) of noisy_cheb._build, split as there: diagonal O_k (n,
+        |0><0|, Z) give the real diagonal sum M_k[i,j] o(x_i) o(x_j), o(b) = d0 + (d1 - d0) b; X / Y-like O_k
+        (O_k|0> = o|1>, o^2 real) give pair flips |x> -> |x ^ e_i ^ e_j> of amplitude M o^2 when bits i, j are equal
+        (00 <-> 11, `same`) and M |o|^2 when they differ (01 <-> 10, `differ`). Pieces of a time-dependent drive share
+        the matrix (it changes only at the SLM-mask end), so this O(n^2 2^n) part is built once instead of per piece.
+        The first entry ("bits") is index = arange(2^n): occupations are recomputed from it on the fly, not stored."""
         idx = np.nonzero(active)[0]
         mat = self.model.pieces[p][5][:, idx][:, :, idx]
+        # key by value: equal matrices of different pieces hit the same entry (16 bytes per amplitude: index, diag)
         key = (mat.tobytes(), active)
         cache = self.__dict__.setdefault("_inter", {})
         if key not in cache:
@@ -172,14 +238,23 @@ class _Batch:
         idx = np.nonzero(active)[0]
         _, _, omega, delta, phi, _ = self.model.pieces[p]
         index, diag, pairs, hop = self._interaction(p, active)
-        diag = diag.clone()
+        diag = diag.clone()  # the cached interaction diagonal stays untouched
         for i, a in enumerate(idx):
             diag -= delta[a] * ref._occupation(index, len(idx), i)
+        # Gershgorin: every row of H has the same off-diagonal content, |Omega_i| / 2 per qubit flip and, per pair,
+        # one of |same|, |differ| (the bits of x are either equal or not): bounded by max(|same|, |differ|)
         radius = float(np.abs(omega[idx]).sum() / 2 + (np.abs(hop).max(1).sum() if len(hop) else 0.0))
         return diag, radius
 
     def _common_bounds(self, active):
-        """(center, w, rho) covering every piece for these active atoms (computed once)."""
+        """(center, w, rho) covering every piece for these active atoms (computed once).
+
+        [e_min, e_max] = union over pieces p of the Gershgorin intervals [min diag_p - r_p, max diag_p + r_p]: it
+        contains each piece's spectrum, so the series is exact for every piece with the same (center, w, rho). G does
+        not depend on the piece, so beta_w, center.imag and the ellipse parameter rho follow as in noisy_cheb._build.
+        Gain: a segment's coefficients depend only on (w * s, rho), so the equal-length steps of a drive share one
+        Bessel table (_coef_cached). Cost: w >= each piece's own half-width, i.e. K ~ w s terms grow by the ratio
+        (detuning sweeps widen the union most)."""
         cache = self.__dict__.setdefault("_bounds", {})
         if active not in cache:
             e_min, e_max = np.inf, -np.inf
@@ -187,6 +262,8 @@ class _Batch:
                 diag, radius = self._diagonal(p, active)
                 e_min, e_max = min(e_min, float(diag.min()) - radius), max(e_max, float(diag.max()) + radius)
             n = int(sum(active))
+            # G = sum_i g_loc(i) has spectrum sum_i [lam0, lam1]: centre n g_mid (an exact decay, center.imag),
+            # half-width beta_w; beta = beta_w / w, ellipse rho = sqrt(1 + s) + sqrt(s) as in noisy_cheb._build
             lam = np.linalg.eigvalsh(self.model.g_loc)
             g_mid, beta_w = 0.5 * (lam[0] + lam[1]), 0.5 * n * (lam[1] - lam[0])
             w = max(0.5 * (e_max - e_min), beta_w, 1e-12)
@@ -204,6 +281,10 @@ class _Batch:
         _, _, omega, delta, phi, _ = self.model.pieces[p]
         index, _, pairs, hop = self._interaction(p, active)
         diag_re, _ = self._diagonal(p, active)
+        # H~ = (H_eff - center) / w stored as in noisy_cheb._build step 3: complex diagonal (H's real diagonal and
+        # -i times the centred local G, a_loc = g_loc - g_mid 1, diagonal part), per-qubit flip amplitudes up =
+        # <1|H~|0>, dn = <0|H~|1> (drive Omega e^{+-i phi} / 2 and -i a_loc's off-diagonal), real pair amplitudes.
+        # Per piece: n detuning and n G vector terms, O(n 2^n), instead of noisy_cheb's O(n^2 2^n) rebuild.
         lam = np.linalg.eigvalsh(self.model.g_loc)
         a_loc = self.model.g_loc - 0.5 * (lam[0] + lam[1]) * np.eye(2)
         diag = ((diag_re - center.real) / w).to(torch.complex128)
@@ -211,6 +292,7 @@ class _Batch:
             diag += -1j * (a_loc[0, 0] + (a_loc[1, 1] - a_loc[0, 0]) * ref._occupation(index, n, i)) / w
         up = (omega[idx] / 2 * np.exp(1j * phi[idx]) - 1j * a_loc[1, 0]) / w
         dn = (omega[idx] / 2 * np.exp(-1j * phi[idx]) - 1j * a_loc[0, 1]) / w
+        # built in float64 / complex128, rounded once to self.dtype (complex64: H~ entries carry a relative 6e-8)
         c = dict(dtype=self.dtype, device=self.device)
         real = torch.float32 if self.dtype == torch.complex64 else torch.float64
         step = _make_batched_step(diag.to(**c), torch.as_tensor(up, **c), torch.as_tensor(dn, **c),
@@ -221,6 +303,7 @@ class _Batch:
         """Advance all rows from 0 to the end; returns sums over rows of P and <n_i n_j>, per-row <n_i> and leaks."""
         model, R, T = self.model, len(self.rngs), len(self.out_times)
         n_total = self.n_total
+        # first draw of every stream: the threshold r, as in noisy_cheb._Model.trajectory
         self.thresholds = np.array([g.random() for g in self.rngs])
         self.active = [model.good.copy() for _ in range(R)]
         self.leaked = np.zeros((R, n_total), bool)
@@ -233,7 +316,8 @@ class _Batch:
                         corr=torch.zeros(T, n_total, n_total, dtype=torch.float64, device=self.device),
                         occ=torch.zeros(R, T, n_total, dtype=torch.float64),
                         leaked=torch.zeros(R, T, n_total, dtype=torch.bool))
-        # segment ends common to every row: output times and piece boundaries
+        # segment ends common to every row: output times and piece boundaries (no length cap, unlike noisy_cheb: the
+        # end check needs no probes, and _locate brackets long windows itself)
         ends = sorted({float(x) for x in self.out_times} | {float(p[1]) for p in model.pieces})
         t, j = 0.0, 0
         j = self._record(groups, t, j)
@@ -249,6 +333,8 @@ class _Batch:
     def _record(self, groups, t, j):
         while j < len(self.out_times) and abs(self.out_times[j] - t) < 1e-9:
             for active, (rows, psi) in groups.items():
+                # rows are unnormalised between jumps (norm = survival weight): P = |psi|^2 / ||psi||^2 row by row,
+                # embedded in the full basis (inactive atoms in bit 0), then summed over rows (P, corr)
                 p = psi.abs().square().to(torch.float64)
                 full = torch.zeros(len(rows), 2 ** self.n_total, dtype=torch.float64, device=self.device)
                 full[:, ref._embedding(np.array(active), self.device)] = p / p.sum(1, keepdim=True)
@@ -274,9 +360,13 @@ class _Batch:
         while pending:
             active, (rows, psi, t_rows) = pending.popitem()
             h, step = self.ham(p, active)
+            # one series, one column per row: psi_b(t1) = e^{-i H_eff (t1 - t_b)} psi_b. Shared coefficients when all
+            # t_b = t (first pass); rows restarted after a jump have their own t_b, hence their own column
             end = self._propagate(h, step, psi, ((t1 - t_rows) / 1000)[:, None])[:, 0]  # (R_g, dim)
             norms = end.abs().square().sum(1).double().cpu().numpy()
             self.stats["segments"] += 1
+            # exact test: N_b(t) = ||psi_b(t)||^2 is non-increasing (dN/dt = -2 <G> <= 0), so N_b(t1) > r_b means
+            # N_b > r_b on all of [t_b, t1]: no jump; N_b(t1) <= r_b means a first crossing inside (N_b(t_b) > r_b)
             jumped = norms <= self.thresholds[rows]
             if (~jumped).any():
                 keep = np.nonzero(~jumped)[0]
@@ -285,7 +375,10 @@ class _Batch:
                 continue
             idx = np.nonzero(jumped)[0]
             jrows = [rows[k] for k in idx]
+            # the jumped rows only: from their start state again (the end states are discarded), window [t_b, t1]
             tau, psi_tau = self._locate(h, step, psi[idx], (t1 - t_rows[idx]) / 1000, self.thresholds[jrows])
+            # per row, noisy_cheb's random-number order: jump (operator choice, one draw, in complex128 on the row's
+            # state, normalised), then the next threshold; the row re-enters `pending` at t_b + tau
             for k, row in enumerate(jrows):
                 act = self.active[row]
                 new = self.model._jump(psi_tau[k].to(torch.complex128), act, self.leaked[row], self.rngs[row],
@@ -308,7 +401,16 @@ class _Batch:
 
     def _locate(self, h, step, psi, window_us, thresholds):
         """Jump times tau (us, from each row's start) and states there, for rows whose norm falls below its threshold
-        within its window: probes, recursive bracketing when the window is long, interpolated root."""
+        within its window: probes, recursive bracketing when the window is long, interpolated root.
+
+        Each pass runs one batched series from `start` (row b at time offset[b]) to the m + 1 Chebyshev-Lobatto nodes
+        s_j = W_b (1 - cos(pi j / m)) / 2 of its window W_b, with m = PROBES_MIN + ceil(w max_b W_b) <= PROBES_MAX.
+        N_b(s_j) is non-increasing in j; with k the first node at or below r_b, the crossing lies in [s_{k-1}, s_k].
+        Short window (w W_b <= PROBES_MAX - PROBES_MIN, noisy_cheb's segment cap): tau = root in that interval of the
+        barycentric interpolant of N_b through the m + 1 nodes (noisy_cheb._interpolated_root [5]; m is at least
+        noisy_cheb's count for this window, so the interpolation error is as small). Long window: the interpolant over
+        it is not trusted; the bracket [s_{k-1}, s_k] (exact by monotonicity, ~pi W_b / (2 m) wide) becomes the next
+        window, started from the state at s_{k-1}. Finally psi(tau) = one short series from the state at s_{k-1}."""
         J = len(thresholds)
         offset = np.zeros(J)
         tau = np.zeros(J)
@@ -320,15 +422,16 @@ class _Batch:
         while len(todo):
             # probes over each row's window (one batched series); a window too long for PROBES_MAX probes is only
             # bracketed (the norm is monotone, so the bracket is exact) and refined on the next pass
+            # one m for all rows of the pass (the longest window sets it): shorter windows get more probes than needed
             m = int(min(ref.PROBES_MAX, ref.PROBES_MIN + math.ceil(h.w * window[todo].max())))
-            nodes = window[todo, None] * (1 - np.cos(np.pi * np.arange(m + 1) / m)) / 2
+            nodes = window[todo, None] * (1 - np.cos(np.pi * np.arange(m + 1) / m)) / 2  # (rows, m + 1), increasing
             states = self._propagate(h, step, start, nodes)  # (len(todo), m + 1, dim)
             norms = states.abs().square().sum(2).double().cpu().numpy()
             refine, new_start = [], []
             for a, row in enumerate(todo):
                 below = np.nonzero(norms[a] <= thresholds[row])[0]
                 k = int(below[0]) if below.size else m  # round-off: the end check said "below"
-                k = max(k, 1)
+                k = max(k, 1)  # N(s_0) > r: the crossing is never before s_1 (round-off guard)
                 if h.w * window[row] <= ref.PROBES_MAX - ref.PROBES_MIN:
                     tau[row] = offset[row] + ref._interpolated_root(nodes[a], norms[a], thresholds[row], k - 1)
                     # a copy, not a view: a view would keep the whole (rows, probes, 2^n) block alive into the
@@ -343,6 +446,8 @@ class _Batch:
             todo = np.array(refine, int)
             start = torch.stack(new_start) if new_start else None
             del states
+        # psi(tau) from the probe before the crossing: a series over tau - s_{k-1} < one probe gap (few terms), one
+        # column per row (offsets differ, so per-row coefficients); the norm there should equal r_b
         psi_tau = self._propagate(h, step, torch.stack(bracket_start), (tau - left)[:, None])[:, 0]
         dev = np.abs(psi_tau.abs().square().sum(1).double().cpu().numpy() - thresholds).max()
         self.stats["jump_norm_dev"] = max(self.stats["jump_norm_dev"], float(dev))
@@ -352,12 +457,18 @@ class _Batch:
         """States (R, m, dim) at per-row offsets (R, m) (us) from psi (R, dim) under one piece."""
         # noisy_cheb._propagate for R rows: the ring holds (BLOCK, R, dim); with offsets shared by all rows (the
         # common case: every row goes to the same segment end) one coefficient table, cached, else one per row
+        # Row b, column j: psi_b(s_bj) = e^{-i c s_bj} sum_k c_k(w s_bj) T_k(H~) psi_b. The T_k(H~) psi_b of all rows
+        # come from one recurrence on the (R, dim) block (one step launch per k); only the coefficient table
+        # c_k(alpha_bj), alpha = w s, is per row and column.
         R, dim = psi.shape
         alphas = h.w * np.asarray(offsets_us, float)
         shared = bool(np.all(alphas == alphas[:1]))
         if shared:
+            # exact float equality is what makes the cache hit: offsets are differences of integer ns times, and
+            # (w, rho) are common to all pieces (_common_bounds), so every equal-length step gives the same key
             coef = torch.as_tensor(_coef_cached(h.rho, tuple(alphas[0])), device=psi.device).to(self.dtype)  # (K, m)
         else:
+            # (K, R, m): K set by the largest alpha (one Bessel cut for all columns); smaller ones: negligible tails
             c = ryd._coefficients(alphas.ravel(), h.rho)
             coef = torch.as_tensor(c[:, 0::2] + 1j * c[:, 1::2], device=psi.device).to(self.dtype).view(-1, *alphas.shape)
         n_terms, m = coef.shape[0], alphas.shape[1]
@@ -371,6 +482,9 @@ class _Batch:
         if n_terms > 1:
             step(ring[0], None, ring[1])
         k0, done, i = 0, 0, 2
+        # ring[i] = T_{k0 + i} psi; flush adds sum_{k in ring} c_k T_k psi to acc: shared, one GEMM
+        # (m, b) @ (b, R dim) for all rows; per row, a batched GEMM (R: (m, b) @ (b, dim)). Then the guard of
+        # noisy_cheb._propagate, ||T_k psi_b|| <= CROUZEIX rho^k ||psi_b|| [4], for the worst row.
         def flush(upto):
             c, block_ = coef[k0 + done:k0 + upto], ring[done:upto]
             if shared:
@@ -380,10 +494,13 @@ class _Batch:
             k = k0 + upto - 1
             growth = float((ring[upto - 1].norm(dim=1) / (ref.CROUZEIX * h.rho ** k * norm0)).max())
             self.stats["max_growth"] = max(self.stats["max_growth"], growth)
+            # complex64: norms carry ~1e-7 relative round-off per step, accumulated over K terms; 1e-3 still
+            # catches a wrong interval (its violation grows like a power of k, not by round-off)
             slack = 1e-3 if self.dtype == torch.complex64 else ref.GROWTH_SLACK
             if not growth <= 1 + slack:
                 raise FloatingPointError(f"Chebyshev vectors exceed the ellipse bound ({growth:.3e})")
 
+        # T_{k+1} = 2 H~ T_k - T_{k-1}; a full ring is flushed and its last two vectors restart it (k0 += block - 2)
         while k0 + i < n_terms:
             if i == block:
                 flush(block)
@@ -396,6 +513,7 @@ class _Batch:
         flush(min(i, n_terms - k0))
         self.stats["matvecs"] += n_terms - 1
         self.stats["row_matvecs"] += (n_terms - 1) * R
+        # back from H~ to H_eff per (row, column): e^{-i Re(c) s} (long double angle) e^{Im(c) s} (G's centre: decay)
         s = np.asarray(offsets_us, float)
         phase = np.exp(-1j * np.longdouble(h.center.real) * s.astype(np.longdouble)).astype(complex)
         factor = torch.as_tensor(phase * np.exp(h.center.imag * s), device=psi.device).to(self.dtype)
@@ -405,6 +523,12 @@ class _Batch:
 
 @lru_cache(maxsize=256)
 def _coef_cached(rho: float, alphas: tuple) -> np.ndarray:
+    """(K, m) complex c_k(alpha_j) = (2 - [k = 0]) (-i)^k J_k(alpha_j), cut where max_j |J_k| rho^k < 1e-16.
+
+    The Bessel values come from Miller's backward recurrence in long double (rydberg_cheb_fast._bessel), O(K m)
+    scalar work in numpy per call: for small registers as long as the series itself. A time-dependent drive gives
+    hundreds of segments of the same length dt; with the common (w, rho) of _common_bounds they all share one key,
+    so the table is computed once per (rho, alphas). 256 entries: tables are small (K x m complex)."""
     c = ryd._coefficients(np.array(alphas), rho)
     return c[:, 0::2] + 1j * c[:, 1::2]
 
@@ -418,18 +542,29 @@ if ryd.triton is not None:
     def _batched_kernel(cur_ptr, prev_ptr, diag_ptr, up_ptr, dn_ptr, bits_ptr, hop_ptr, out_ptr, dim, n_pairs,
                         N_BITS: tl.constexpr, RECURSION: tl.constexpr, BLOCK_SIZE: tl.constexpr,
                         TILES: tl.constexpr):
-        """noisy_cheb._step_kernel for R rows sharing H~: flat grid of R * TILES programs."""
+        """noisy_cheb._step_kernel for R rows sharing H~: flat grid of R * TILES programs.
+
+        One launch = one Chebyshev term for all rows [6]: out_b = 2 H~ cur_b - prev_b (RECURSION) or H~ cur_b, b < R.
+        Program pid handles row b = pid // TILES, basis states x in tile pid % TILES (BLOCK_SIZE = TILE consecutive
+        x). Arrays are float views of complex ones (re, im interleaved), rows contiguous: amplitude x of row b at
+        2 (b dim + x) (int64: R dim exceeds 2^31 at large n). H~ (diag, up, dn, bits, hop) has no row index: every
+        row reads the same entries. For each x:
+            (H~ cur)(x) = diag(x) cur(x) + sum_i a_i(x) cur(x ^ 2^{N_BITS-1-i})            (drive + local G)
+                          + sum_p hop_p(x) cur(x ^ 2^{bi_p} ^ 2^{bj_p})                     (XX / YY pair flips)
+        with atom i <-> bit N_BITS - 1 - i (atom 0 = most significant), a_i = up_i = <1|H~|0> when bit i of x is 1
+        (the source x ^ 2^shift has it 0), dn_i = <0|H~|1> otherwise; hop_p = hop[p, 1] when the pair's bits differ
+        (01 <-> 10) and hop[p, 0] when equal (00 <-> 11)."""
         pid = tl.program_id(0)
         r = pid // TILES
         offs = (pid % TILES) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
-        base = 2 * (r.to(tl.int64) * dim)
+        base = 2 * (r.to(tl.int64) * dim)  # start of row r in the interleaved float view
         cr = tl.load(cur_ptr + base + 2 * offs)
         ci = tl.load(cur_ptr + base + 2 * offs + 1)
         dr = tl.load(diag_ptr + 2 * offs)
         di = tl.load(diag_ptr + 2 * offs + 1)
-        acc_r = dr * cr - di * ci
+        acc_r = dr * cr - di * ci  # complex product diag(x) cur(x), real and imaginary parts
         acc_i = dr * ci + di * cr
-        for i in tl.static_range(N_BITS):
+        for i in tl.static_range(N_BITS):  # unrolled: single-qubit flips of atom i
             shift = N_BITS - 1 - i
             src = offs ^ (1 << shift)
             target_one = ((offs >> shift) & 1) == 1
@@ -439,14 +574,15 @@ if ryd.triton is not None:
             si = tl.load(cur_ptr + base + 2 * src + 1)
             acc_r += kr * sr - ki * si
             acc_i += kr * si + ki * sr
-        for p in range(n_pairs):
+        for p in range(n_pairs):  # pair flips: bit positions (bi, bj) = N_BITS - 1 - (i, j), real amplitudes
             bi = tl.load(bits_ptr + 2 * p)
             bj = tl.load(bits_ptr + 2 * p + 1)
+            # parity of bits bi, bj of x: 1 -> flip-flop amplitude (`differ`), 0 -> 00 <-> 11 amplitude (`same`)
             a = tl.where(((offs >> bi) ^ (offs >> bj)) & 1 == 1, tl.load(hop_ptr + 2 * p + 1), tl.load(hop_ptr + 2 * p))
             src = offs ^ ((1 << bi) | (1 << bj))
             acc_r += a * tl.load(cur_ptr + base + 2 * src)
             acc_i += a * tl.load(cur_ptr + base + 2 * src + 1)
-        if RECURSION:
+        if RECURSION:  # T_{k+1} = 2 H~ T_k - T_{k-1}; else T_1 = H~ T_0
             acc_r = 2.0 * acc_r - tl.load(prev_ptr + base + 2 * offs)
             acc_i = 2.0 * acc_i - tl.load(prev_ptr + base + 2 * offs + 1)
         tl.store(out_ptr + base + 2 * offs, acc_r)
@@ -460,6 +596,10 @@ def _make_batched_step(diag, up, dn, hop, pairs, n):
     differ = ref._parity_masks(pairs, n, device)  # built on the first torch step only
     up_c, dn_c = up.tolist(), dn.tolist()
 
+    # torch version (CPU, small 2^n, or Triton failure): the same sums as the kernel on the whole (R, 2^n) block.
+    # view(R, 2^i, 2, -1) splits x into (atoms < i, bit of atom i, atoms > i): index 0 / 1 of axis 2 is atom i in
+    # |0> / |1>, so target |0> gets dn_i times the source with |1>, and conversely; a pair (i < j) is the double
+    # flip of axes 2 and 4 of view(R, 2^i, 2, 2^(j-i-1), 2, -1). diag broadcasts over the rows.
     def torch_step(cur, prev, out):
         R = cur.shape[0]
         y = diag * cur
@@ -477,6 +617,7 @@ def _make_batched_step(diag, up, dn, hop, pairs, n):
 
     if not (diag.is_cuda and dim >= ryd.TILE and ryd.USE_TRITON):
         return torch_step
+    # kernel inputs: pair atoms (i, j) as bit positions n - 1 - (i, j); complex vectors as interleaved float views
     bits = torch.as_tensor(n - 1 - pairs, dtype=torch.int32, device=device).reshape(-1, 2).contiguous()
     hop = hop.reshape(-1, 2).contiguous()
     real = [torch.view_as_real(x.contiguous()) for x in (diag, up, dn)]
@@ -486,6 +627,8 @@ def _make_batched_step(diag, up, dn, hop, pairs, n):
         nonlocal failed
         if not failed:
             try:
+                # R * 2^n / TILE programs; the float32 / float64 kernel follows the tensors' dtype (Triton
+                # specialises on it), so complex64 runs the same code in single precision
                 tiles = dim // ryd.TILE
                 _batched_kernel[(cur.shape[0] * tiles,)](
                     torch.view_as_real(cur), torch.view_as_real(cur if prev is None else prev), *real, bits, hop,

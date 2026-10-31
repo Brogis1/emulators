@@ -183,6 +183,14 @@ class SVBackendImpl:
             self.delta[:, self.well_prepared_qubits_filter] = 0.0
             self.phi[:, self.well_prepared_qubits_filter] = 0.0
 
+    def _interaction(self, t: float) -> torch.Tensor:
+        """The interaction at t: the (n, n) matrix for Rydberg (as the gradients expect),
+        the XY / Heisenberg stack otherwise. Replaces the former `interaction_matrix(t)[0]`,
+        which kept only the first layer: right for Rydberg's single layer, but it would
+        silently drop XY's C6 layer (and two of Heisenberg's three)."""
+        matrix = self.interaction_matrix(t)
+        return matrix[0] if matrix.shape[0] == 1 else matrix
+
     def step(self, step_idx: int) -> None:
         """One step of the evolution"""
         dt = self._compute_dt(step_idx)
@@ -202,7 +210,7 @@ class SVBackendImpl:
             self.omega[step_idx],
             self.delta[step_idx],
             self.phi[step_idx],
-            self.interaction_matrix(self.target_times[step_idx])[0],
+            self._interaction(self.target_times[step_idx]),
             self.state.data,
             self._config.krylov_tolerance,
             self.pulser_lindblads,
@@ -227,9 +235,9 @@ class SVBackendImpl:
                 deltas=self.delta[0],
                 phis=self.phi[0],
                 pulser_lindblads=self.pulser_lindblads,
-                interaction_matrix=self.interaction_matrix(
+                interaction_matrix=self._interaction(
                     0.5 * (self.target_times[step_idx] + self.target_times[step_idx + 1])
-                )[0],
+                ),
                 device=state.data.device,
             )
         for callback in callbacks_for_current_time_step:

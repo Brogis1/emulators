@@ -1,5 +1,71 @@
 import torch
+from emu_base import interaction_ops, interaction_stack
 from emu_sv.state_vector import StateVector
+
+
+def _layers(interaction_matrix: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """[(Mₖ, Oₖ)] of H_int = ∑ₖ ∑ᵢ﹤ⱼ Mₖ[i,j] OₖᵢOₖⱼ: an (n, n) matrix is Rydberg,
+    a (K, n, n) stack is read as emu-mps does (see emu_base.interaction_ops)."""
+    stack = (
+        interaction_matrix[None] if interaction_matrix.dim() == 2 else interaction_matrix
+    )
+    ops = interaction_ops(stack.shape[0])
+    return list(zip(interaction_stack(stack), ops))
+
+
+def _is_diagonal(op: torch.Tensor) -> bool:
+    return bool(op[0, 1] == 0 and op[1, 0] == 0)
+
+
+def add_interaction_diagonal(
+    diag: torch.Tensor, interaction_matrix: torch.Tensor
+) -> None:
+    """diag += ∑ᵢ﹤ⱼ Mₖ[i,j] oₖ(aᵢ) oₖ(aⱼ) for the diagonal Oₖ = diag(oₖ) of the stack
+    (Rydberg nᵢnⱼ, XY's |uu><uu|, Heisenberg's ZᵢZⱼ), in place."""
+    nqubits = diag.numel().bit_length() - 1
+    for M, op in _layers(interaction_matrix):
+        if not _is_diagonal(op):
+            continue
+        o = op.diagonal().to(diag.device)
+        for a in range(2):
+            for b in range(2):
+                if o[a] * o[b] == 0:
+                    continue
+                for i in range(nqubits):
+                    for j in range(i + 1, nqubits):
+                        diag.view(2**i, 2, 2 ** (j - i - 1), 2, -1)[:, a, :, b, :] += (
+                            o[a] * o[b] * M[i, j]
+                        )
+
+
+def pair_operators(
+    interaction_matrix: torch.Tensor, device: torch.device
+) -> list[tuple[int, int, torch.Tensor]]:
+    """[(i, j, P)], P[a, c, b, d] = <ac|∑ₖ Mₖ[i,j] OₖᵢOₖⱼ|bd> over the off-diagonal Oₖ
+    (XY and Heisenberg's X and Y terms); empty for Rydberg."""
+    off = [(M, op) for M, op in _layers(interaction_matrix) if not _is_diagonal(op)]
+    if not off:
+        return []
+    kron = torch.stack([torch.kron(op, op) for _, op in off]).to(device)  # (K, 4, 4)
+    coeffs = torch.stack([M for M, _ in off]).to(device=device, dtype=kron.dtype)
+    nqubits = coeffs.shape[-1]
+    return [
+        (i, j, torch.einsum("k,kab->ab", coeffs[:, i, j], kron).view(2, 2, 2, 2))
+        for i in range(nqubits)
+        for j in range(i + 1, nqubits)
+        if coeffs[:, i, j].any()
+    ]
+
+
+def apply_pair_operators(
+    result: torch.Tensor, vec: torch.Tensor, pairs: list[tuple[int, int, torch.Tensor]]
+) -> None:
+    """result += ∑ᵢ﹤ⱼ Pᵢⱼ vec, acting on the leading 2ⁿ axis (a state vector, or the
+    rows of a density matrix), in place.
+    ponytail: one einsum per pair, O(n² 2ⁿ); fuse the pairs if XY runs get large."""
+    for i, j, P in pairs:
+        shape = (2**i, 2, 2 ** (j - i - 1), 2, -1)
+        result.view(shape).add_(torch.einsum("acbd,xbydz->xaycz", P, vec.reshape(shape)))
 
 
 class RydbergHamiltonian:
@@ -16,6 +82,9 @@ class RydbergHamiltonian:
         - ϕⱼ is the laser phase on qubit j,
         - Uᵢⱼ is the interaction strength between qubits i and j,
         - nⱼ = |1⟩⟨1| is the number operator on qubit j.
+
+    A (K, n, n) interaction stack replaces ∑ Uᵢⱼ nᵢ nⱼ by ∑ₖ ∑ᵢ﹤ⱼ Mₖ[i,j] OₖᵢOₖⱼ as in
+    emu-mps: pulser's XY [C3, C6] or Heisenberg [Jxx, Jyy, Jzz] (emu_base.interaction_ops).
 
     Attributes:
         omegas (torch.Tensor): vector of Rabi frequencies Ωⱼ / 2 for each qubit.
@@ -57,6 +126,10 @@ class RydbergHamiltonian:
         self.noise: torch.Tensor | None = noise
 
         self.diag: torch.Tensor = self._create_diagonal()
+        # XY / Heisenberg: their XX and YY terms flip two atoms, so they cannot join the
+        # diagonal; one 4x4 operator per coupled pair. Empty for Rydberg (an (n, n)
+        # matrix), so the Rydberg path computes exactly what it did before.
+        self.pairs = pair_operators(interaction_matrix, device)
         self.inds = torch.tensor([1, 0], device=self.device)  # flips the state, for σˣ
         self.complex = self.phis.any() or noise is not None
         if self.complex:
@@ -88,6 +161,9 @@ class RydbergHamiltonian:
             self._apply_sigma_operators_complex(result, vec)
         else:
             self._apply_sigma_operators_real(result, vec)
+        # XY / Heisenberg flip terms. Added after the noise-aware drive above: Monte
+        # Carlo's effective term -i/2 ∑ L†L sits in diag / omegas_c and is untouched.
+        apply_pair_operators(result, vec, self.pairs)
         return result
 
     def _apply_sigma_operators_real(
@@ -151,15 +227,12 @@ class RydbergHamiltonian:
                 diag[:, 1, :] += self.noise[1, 1]
 
         for i in range(self.nqubits):
-            diag = diag.view(2**i, 2, -1)
-            i_fixed = diag[:, 1, :]
-            i_fixed -= self.deltas[i]
-            for j in range(i + 1, self.nqubits):
-                i_fixed = i_fixed.view(2**i, 2 ** (j - i - 1), 2, -1)
-                # replacing i_j_fixed by i_fixed breaks the code :)
-                i_j_fixed = i_fixed[:, :, 1, :]
-                i_j_fixed += self.interaction_matrix[i, j]
-        return diag.view(-1)
+            diag.view(2**i, 2, -1)[:, 1, :] -= self.deltas[i]
+        diag = diag.view(-1)
+        # The former Uᵢⱼ nᵢnⱼ loop, generalized to any diagonal Oₖ (Rydberg n, XY's
+        # |u><u|, Heisenberg's Z); for Rydberg it adds the same Uᵢⱼ to the same entries.
+        add_interaction_diagonal(diag, self.interaction_matrix)
+        return diag
 
     def expect(self, state: StateVector) -> torch.Tensor:
         """Return the energy expectation value E=❬ψ|H|ψ❭"""

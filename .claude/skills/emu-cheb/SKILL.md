@@ -1,14 +1,14 @@
 ---
 name: emu-cheb
-description: Use when simulating Heisenberg (XXZ, XYZ) or XY spin models, custom coupling graphs or pulser mw_global (XY channel) sequences with emu_mps or emu_cheb, when choosing between emu_cheb, emu_mps and emu_sv for a pulser sequence, or when swapping MPSBackend / SVBackend for ChebBackend in the Pasqal emulators repo.
+description: Use when simulating Heisenberg (XXZ, XYZ) or XY spin models, custom coupling graphs or pulser mw_global (XY channel) sequences with emu_cheb, emu_sv or emu_mps, when choosing between emu_cheb, emu_mps and emu_sv for a pulser sequence, or when swapping MPSBackend / SVBackend for ChebBackend in the Pasqal emulators repo.
 ---
 
-# emu-cheb: Heisenberg and XY simulations with emu_cheb and emu_mps
+# emu-cheb: Heisenberg and XY simulations with emu_cheb, emu-sv and emu_mps
 
 emu_cheb (`ChebBackend` / `ChebConfig`) is an exact Chebyshev emulator. It has no time step and no truncation, takes
 pulser sequences and noise models like emu-sv, and runs all trajectories in one call. emu_mps is TDVP on an MPS: it is
-approximate but scales past 2^n. In this repo both run any coupling graph as an XY or a Heisenberg model. The recipes
-below are tested; don't re-derive the conventions from the source. Full API: `emu_cheb/README.md`.
+approximate but scales past 2^n. In this repo all three run any coupling graph as an XY or a Heisenberg model. The
+recipes below are tested; don't re-derive the conventions from the source. Full API: `emu_cheb/README.md`.
 
 ## Setup (check first, install only what is missing)
 
@@ -31,7 +31,8 @@ Don't install `ci/emu_cheb` on its own from a remote URL. Its pinned dependencie
   `test/emu_cheb/validation/`.
 - GPU kernels need Triton, which ships with CUDA builds of torch: install torch for your CUDA version first. On CPU,
   emu_cheb runs without Triton.
-- Install editable, never from PyPI. The XY/Heisenberg support and the `("u","d")` MPS basis exist only in this repo.
+- Install editable, never from PyPI. The XY/Heisenberg support (emu_mps and emu-sv) and the `("u","d")` basis exist
+  only in this repo.
 - Smoke test: `pytest test/emu_cheb -q` (~15 s, CPU).
 - Notebooks: use the `emulators-venv` kernel. The default `python3` kernel may point to another venv.
 
@@ -41,7 +42,7 @@ Don't install `ci/emu_cheb` on its own from a remote URL. Its pinned dependencie
 |---|---|---|
 | ≤ ~16 (CPU) / ≤ ~26 (A100 40 GB) | **emu_cheb** | exact to round-off; noisy trajectories batched (ms per trajectory) |
 | > 26, or long-range-entangled at large n | **emu_mps** | MPS; accuracy depends on χ and dt, and errors don't warn |
-| ≤ ~6 with Lindblad noise, CPU | emu-sv density matrix | cheaper than trajectories at this size |
+| ≤ ~6 with Lindblad noise, CPU | emu-sv density matrix | exact Lindblad average, cheaper than trajectories at this size; any model |
 
 Before running, tell the user where it runs (CPU, local GPU, cluster) and roughly what it costs.
 
@@ -76,6 +77,9 @@ Each H_int below is summed over i < j.
 - **No plain matrix for XY:** a plain `(n, n)` `interaction_matrix` on an XY sequence is rejected. Pass the 2-layer
   stack.
 - **`heisenberg=` is a replacement:** it swaps out the sequence's whole interaction. The drive and the noise are kept.
+- **emu-sv:** the emu_cheb column with `SVConfig` instead of `ChebConfig` (`heisenberg=` included), plain
+  `SVBackend(seq, config=cfg).run()`; all three solvers (state vector, `Solver.MONTECARLO`, `Solver.LINDBLAD`). Exact up
+  to `krylov_tolerance`: set `1e-12` when comparing. Gradients (autograd) stay Rydberg-only.
 
 **emu_mps Heisenberg (private API, not reachable from `MPSBackend.run`):**
 
@@ -96,6 +100,7 @@ runs = [MPSBackend._run_from_sequence_data(
 - emu_cheb: `StateVector` with a single non-zero amplitude, e.g. `psi = zeros(2**n); psi[int("0101", 2)] = 1`. It only
   accepts basis states. `"auto"` runs the fastest engine (`quench`) only when the run starts from all-ground, has no
   noise, a constant drive and phase 0. Otherwise it runs `turbo`, which is still exact.
+- emu-sv: any `StateVector`, e.g. `StateVector.from_state_amplitudes(eigenstates=("u", "d"), amplitudes={"udud": 1.0})`.
 - emu_mps: `MPS.from_state_amplitudes(eigenstates=("u", "d"), amplitudes={"udud": 1.0})`. The `("u","d")` basis exists
   only in this repo (`emu_mps/mps.py`, `mpo.py`). Upstream emu-mps needs
   `MPS([tensor([[[1-b],[b]]]) for b in bits], eigenstates=sd.eigenstates)` instead.
@@ -136,8 +141,10 @@ comparison as a script, and quote only numbers that a saved script produced.
 | result | meaning |
 |---|---|
 | emu_cheb ~1e-13 | correct |
+| emu-sv ~1e-12 against emu_cheb | correct (its Krylov tolerance) |
 | emu_mps ~1e-6, shrinks ~4× when dt halves | TDVP splitting error from long-range bonds; normal |
 | emu_mps ~1e-2, flat in dt | TDVP projection error. Seen without drive (Ω = 0), from a product state whose excitation sits at one end of a non-adjacent bond. A drive or an entangled start avoids it, or use emu_cheb |
+| emu_mps 1e-3–1e-2, ~halves when dt halves | emu_mps time-step error, also with a drive: from a Néel product state with XY (n = 6: 4e-3), or with strong all-to-all couplings (random O(1) Heisenberg: 1e-2 at dt = 10, 1.5e-3 at dt = 2), while emu-sv and emu_cheb agree to 1e-12. Compare emu_mps from the ground state with decaying couplings (then ~1e-6), or use emu_cheb / emu-sv |
 | emu_mps warns "Lanczos tolerance below 1e-12" | `precision ≤ 1e-10`; harmless |
 | emu_cheb `StateResult` with noise raises | use `Expectation` / `Fidelity` |
 

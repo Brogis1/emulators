@@ -137,6 +137,8 @@ The same engines behind the emu-sv / emu-mps interface: [`emu_cheb`](../README.m
 
 ## How it works (short)
 
+Step by step, with derivations and references: [../ALGORITHMS.md](../ALGORITHMS.md).
+
 * **Chebyshev series.** With $\tilde H = (H - c)/w$ (spectrum in $[-1,1]$),
   $e^{-iHt}\psi = e^{-ict}\sum_k (2-\delta_{k0})(-i)^k J_k(wt)\, T_k(\tilde H)\psi$, $T_{k+1} = 2\tilde H T_k - T_{k-1}$:
   one matrix-vector product per term, about $wt$ terms; only the coefficients depend on $t$, so one series serves every

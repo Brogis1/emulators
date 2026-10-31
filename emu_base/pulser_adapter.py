@@ -28,6 +28,41 @@ class HamiltonianType(Enum):
     XY = 2
 
 
+def interaction_ops(n_layers: int) -> torch.Tensor:
+    """The 2x2 operators Oₖ of H_int = ∑ₖ ∑ᵢ﹤ⱼ Mₖ[i,j] OₖᵢOₖⱼ, chosen by the number of layers of
+    the interaction stack as pulser / the user gives it (before `interaction_stack`):
+    - 1, Rydberg [U]: n = |1><1|;
+    - 2, pulser's XY [C3, C6]: X/√2, Y/√2, |u><u| (on the stack [C3, C3, C6]);
+    - 3, Heisenberg [Jxx, Jyy, Jzz]: Pauli X, Y, Z (only reachable by replacing the stack).
+    """
+    ops: list[list[list[complex]]]
+    if n_layers == 1:
+        ops = [[[0.0, 0.0], [0.0, 1.0]]]
+    elif n_layers == 2:
+        ops = [
+            [[0.0, 2**-0.5], [2**-0.5, 0.0]],
+            [[0.0, -1.0j * 2**-0.5], [1.0j * 2**-0.5, 0.0]],
+            [[1.0, 0.0], [0.0, 0.0]],
+        ]
+    elif n_layers == 3:
+        ops = [
+            [[0.0, 1.0], [1.0, 0.0]],
+            [[0.0, -1.0j], [1.0j, 0.0]],
+            [[1.0, 0.0], [0.0, -1.0]],
+        ]
+    else:
+        raise ValueError(f"An interaction stack has 1, 2 or 3 layers, not {n_layers}.")
+    return torch.tensor(ops, dtype=torch.complex128)
+
+
+def interaction_stack(matrix: torch.Tensor) -> torch.Tensor:
+    """The stack matching `interaction_ops`: pulser's XY [C3, C6] becomes [C3, C3, C6]
+    (its XX and YY terms are separate operators); 1 or 3 layers are kept."""
+    if matrix.shape[0] == 2:
+        return torch.stack((matrix[0], matrix[0], matrix[1]))
+    return matrix
+
+
 _NON_LINDBLADIAN_NOISE = {
     "SPAM",
     "doppler",

@@ -7,7 +7,10 @@ You have found the documentation for emu-sv. The emulator **emu-sv** is a backen
 
 The following features are currently supported:
 
-- All Pulser sequences that use only the rydberg channel
+- All Pulser sequences that use only the rydberg channel, or only the XY channel (`mw_global`)
+- Heisenberg models $\sum_{i<j} J^{xx}_{ij} X_iX_j + J^{yy}_{ij} Y_iY_j + J^{zz}_{ij} Z_iZ_j$ with any couplings,
+  through `SVConfig(heisenberg=...)`: a `(3, n, n)` stack `[Jxx, Jyy, Jzz]`, or `(Jx, Jy, Jz)` times the sequence's
+  own interaction matrix (the drive and the noise are kept; gradients are only available for the rydberg channel)
 - States and Operators can be constructed using the abstract Pulser format.
 - All noise from the pulser `NoiseModel` except leakage
     - Effective noise is included using
@@ -15,6 +18,7 @@ The following features are currently supported:
         - Monte Carlo quantum jumps
 - The following [basis states](https://pulser.readthedocs.io/en/stable/conventions.html) in a sequence:
     - [ground-rydberg](./notebooks/getting_started.ipynb)
+    - XY (`("u", "d")`, d is the excited state)
 - The following properties from a Pulser Sequence are also correctly applied:
     - [hardware modulation](https://pulser.readthedocs.io/en/stable/tutorials/output_mod_eom.html)
     - [SLM mask](https://pulser.readthedocs.io/en/stable/tutorials/slm_mask.html)

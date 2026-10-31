@@ -3,6 +3,8 @@ from .pulser_adapter import (
     PulserData,
     HamiltonianType,
     SequenceData,
+    interaction_ops,
+    interaction_stack,
     is_evaluation_time,
 )
 from .math.brents_root_finding import find_root_brents
@@ -29,6 +31,8 @@ __all__ = [
     "find_root_brents",
     "krylov_exp",
     "HamiltonianType",
+    "interaction_ops",
+    "interaction_stack",
     "DEFAULT_MAX_KRYLOV_DIM",
     "DEVICE_COUNT",
     "apply_measurement_errors",

@@ -250,5 +250,925 @@
   "seconds": 3495.9616961702704,
   "n_traj": 100,
   "timed_traj": 5
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-sv (CPU)",
+  "seconds": 0.7088766470551491,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 0.7088766470551491
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-sv (CPU)",
+  "seconds": 1.0984849203377962,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.0984849203377962
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-sv (CPU)",
+  "seconds": 1.9328390080481768,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.9328390080481768
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-sv (CPU)",
+  "seconds": 3.038761183619499,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.038761183619499
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-sv (CPU)",
+  "seconds": 5.64241180755198,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 5.64241180755198
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-sv (CPU)",
+  "seconds": 15.730471435934305,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 15.730471435934305
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-sv (CPU)",
+  "seconds": 57.352632431313396,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 57.352632431313396
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 85.77656537294388,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 4.288828268647194
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 1.2772490754723549,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 1.2772490754723549
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 131.41549851745367,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 6.5707749258726835
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 3.032488342374563,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 3.032488342374563
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 227.4380661174655,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 11.371903305873275
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 23.619251284748316,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 23.619251284748316
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 352.3147489130497,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 17.615737445652485
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 561.2460351511836,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 561.2460351511836
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-sv (CPU)",
+  "seconds": 0.7404079511761665,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 0.7404079511761665
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-sv (CPU)",
+  "seconds": 1.1154207605868578,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.1154207605868578
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-sv (CPU)",
+  "seconds": 2.013553189113736,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 2.013553189113736
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-sv (CPU)",
+  "seconds": 3.1479265708476305,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.1479265708476305
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 82.89142530411482,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 4.144571265205741
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 1.384659580886364,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 1.384659580886364
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 137.21698254346848,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 6.860849127173424
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 3.1369240134954453,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 3.1369240134954453
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 235.27412127703428,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 11.763706063851714
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 23.675560612231493,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 23.675560612231493
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 368.8507567346096,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 18.44253783673048
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 607.0363207999617,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 607.0363207999617
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-sv (CPU)",
+  "seconds": 0.614869000390172,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 0.614869000390172
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-mps (CPU)",
+  "seconds": 3.653270199894905,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.653270199894905
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-sv (CPU)",
+  "seconds": 0.6135864239186049,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 0.6135864239186049
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-mps (CPU)",
+  "seconds": 6.744096973910928,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 6.744096973910928
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-sv (CPU)",
+  "seconds": 0.7452661879360676,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 0.7452661879360676
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-mps (CPU)",
+  "seconds": 9.920439461246133,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 9.920439461246133
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-sv (CPU)",
+  "seconds": 0.9992262534797192,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 0.9992262534797192
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-mps (CPU)",
+  "seconds": 12.951686715707183,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 12.951686715707183
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 82.87417449057102,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 4.143708724528551
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 1.4583328515291214,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 1.4583328515291214
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-mps (CPU)",
+  "seconds": 380.27805231511593,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 19.013902615755796
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 95.50870202481747,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 4.775435101240873
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 2.884320743381977,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 2.884320743381977
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-mps (CPU)",
+  "seconds": 764.4619193300605,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 38.223095966503024
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 117.44390103965998,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 5.872195051982999
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 23.097735369578004,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 23.097735369578004
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-mps (CPU)",
+  "seconds": 1061.8834910541773,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 53.094174552708864
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 145.2911427989602,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 7.2645571399480104
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 490.3075928706676,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 490.3075928706676
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-mps (CPU)",
+  "seconds": 1533.7937789037824,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 76.68968894518912
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-sv (CPU)",
+  "seconds": 270.49028419703245,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 270.49028419703245
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-mps (CPU)",
+  "seconds": 76.19937941245735,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 76.19937941245735
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-sv (CPU)",
+  "seconds": 1677.2347451522946,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1677.2347451522946
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-mps (CPU)",
+  "seconds": 106.92583851143718,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 106.92583851143718
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 670.117517746985,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 33.50587588734925
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 18626.122681552544,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 18626.122681552544
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 1668.4762876108289,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 83.42381438054144
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 6091.671381257474,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 304.5835690628737
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 26869.00821980089,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 1343.4504109900445
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-mps (CPU)",
+  "seconds": 4850.414517857134,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 242.52072589285672
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-mps (CPU)",
+  "seconds": 7190.279928706586,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 359.5139964353293
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-sv (CPU)",
+  "seconds": 5.496442357078195,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 5.496442357078195
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-sv (CPU)",
+  "seconds": 14.879547646269202,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 14.879547646269202
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-sv (CPU)",
+  "seconds": 54.15931072831154,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 54.15931072831154
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-sv (CPU)",
+  "seconds": 238.00384710356593,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 238.00384710356593
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-mps (CPU)",
+  "seconds": 36.40322517603636,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 36.40322517603636
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-sv (CPU)",
+  "seconds": 1657.6829677559435,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1657.6829677559435
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-mps (CPU)",
+  "seconds": 46.501343036070466,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 46.501343036070466
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 611.6636326164007,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 30.583181630820036
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 1673.1218799576163,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 83.65609399788082
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 6005.960497558117,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 300.29802487790585
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 28784.47942543775,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 1439.2239712718874
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-mps (CPU)",
+  "seconds": 5391.516311056912,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 269.5758155528456
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-mps (CPU)",
+  "seconds": 6818.908252827823,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 340.94541264139116
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-sv (CPU)",
+  "seconds": 1.1507320497184992,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.1507320497184992
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-mps (CPU)",
+  "seconds": 12.634284865111113,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 12.634284865111113
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-sv (CPU)",
+  "seconds": 2.24375762604177,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 2.24375762604177
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-mps (CPU)",
+  "seconds": 15.190424662083387,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 15.190424662083387
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-sv (CPU)",
+  "seconds": 6.5854562651365995,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 6.5854562651365995
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-mps (CPU)",
+  "seconds": 17.824442921206355,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 17.824442921206355
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-sv (CPU)",
+  "seconds": 25.277055997401476,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 25.277055997401476
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-mps (CPU)",
+  "seconds": 20.22769278101623,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 20.22769278101623
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-sv (CPU)",
+  "seconds": 123.38451517187059,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 123.38451517187059
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-mps (CPU)",
+  "seconds": 23.091020992025733,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 23.091020992025733
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 162.82966528087854,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 8.141483264043927
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv Lindblad (CPU)",
+  "seconds": 9345.871734118089,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 9345.871734118089
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-mps (CPU)",
+  "seconds": 1342.971137613058,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 67.1485568806529
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 299.22158908098936,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 14.961079454049468
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-mps (CPU)",
+  "seconds": 1695.6977785378695,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 84.78488892689347
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 853.1937977671623,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 42.659689888358116
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-mps (CPU)",
+  "seconds": 1962.4889657273889,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 98.12444828636944
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 3158.4408662468195,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 157.92204331234097
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-mps (CPU)",
+  "seconds": 2251.2239123508334,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 112.56119561754167
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-sv MC (CPU)",
+  "seconds": 16475.523219667375,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 823.7761609833688
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-mps (CPU)",
+  "seconds": 2692.424542196095,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 134.62122710980475
  }
 ]

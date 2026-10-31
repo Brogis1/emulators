@@ -922,5 +922,1618 @@
   "seconds": 2.252936495002359,
   "n_traj": 100,
   "timed_traj": 100
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-sv (GPU)",
+  "seconds": 2.6999398779589683,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 2.6999398779589683
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-sv (GPU)",
+  "seconds": 3.5042386080604047,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.5042386080604047
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-sv (GPU)",
+  "seconds": 6.25765898800455,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 6.25765898800455
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-sv (GPU)",
+  "seconds": 9.225295298965648,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 9.225295298965648
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-sv (GPU)",
+  "seconds": 12.893603455042467,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 12.893603455042467
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-sv (GPU)",
+  "seconds": 17.28658187505789,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 17.28658187505789
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-sv (GPU)",
+  "seconds": 22.35291032702662,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 22.35291032702662
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 246.35503582190722,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 12.317751791095361
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 9.34465636103414,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 9.34465636103414
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 409.08316580113024,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 20.45415829005651
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 15.499891690909863,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 15.499891690909863
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 713.3673836197704,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 35.66836918098852
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 21.568343395134434,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 21.568343395134434
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 1047.6546673988923,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 52.38273336994462
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 31.261020038975403,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 31.261020038975403
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 1415.4953131172806,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 70.77476565586403
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 392.06127609615214,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 392.06127609615214
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 1895.9135945979506,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 94.79567972989753
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 2498.611558736302,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 124.9305779368151
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-sv (GPU)",
+  "seconds": 2.0475529280956835,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 2.0475529280956835
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-sv (GPU)",
+  "seconds": 3.5082241359632462,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.5082241359632462
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-sv (GPU)",
+  "seconds": 6.253575267037377,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 6.253575267037377
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-sv (GPU)",
+  "seconds": 9.246663696831092,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 9.246663696831092
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-sv (GPU)",
+  "seconds": 12.925606281962246,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 12.925606281962246
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-sv (GPU)",
+  "seconds": 17.313345505855978,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 17.313345505855978
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-sv (GPU)",
+  "seconds": 22.358811262995005,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 22.358811262995005
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 247.19712674152106,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 12.359856337076053
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 10.16219300404191,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 10.16219300404191
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 419.46028172038496,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 20.973014086019248
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 15.498665579827502,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 15.498665579827502
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 706.0933132003993,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 35.304665660019964
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 21.54918243107386,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 21.54918243107386
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 1038.7723255390301,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 51.93861627695151
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 31.592784114880487,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 31.592784114880487
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 1436.0792106203735,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 71.80396053101867
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 391.185840110993,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 391.185840110993
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 1956.3254941580817,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 97.81627470790409
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 2529.2737624421716,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 126.46368812210858
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-sv (GPU)",
+  "seconds": 1.3333019700367004,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.3333019700367004
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "emu-mps (GPU)",
+  "seconds": 8.509000122081488,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 8.509000122081488
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "fast",
+  "seconds": 0.08485401305370033,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 4.196998304450972e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "turbo",
+  "seconds": 0.08660833886824548,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 4.1970260600265874e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 4,
+  "code": "quench",
+  "seconds": 0.04339840286411345,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 4.197014957796341e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-sv (GPU)",
+  "seconds": 1.4944407041184604,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.4944407041184604
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "emu-mps (GPU)",
+  "seconds": 15.552961332025006,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 15.552961332025006
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "fast",
+  "seconds": 0.13594022393226624,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 6.099332150455439e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "turbo",
+  "seconds": 0.05242852191440761,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 6.099337701570562e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 6,
+  "code": "quench",
+  "seconds": 0.08114118408411741,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 6.09931549711007e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-sv (GPU)",
+  "seconds": 1.7071894539985806,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.7071894539985806
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "emu-mps (GPU)",
+  "seconds": 22.87484697601758,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 22.87484697601758
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "fast",
+  "seconds": 0.05007834383286536,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 7.986478145483034e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "turbo",
+  "seconds": 0.04236774519085884,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 7.986467043252787e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 8,
+  "code": "quench",
+  "seconds": 0.039504139916971326,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 7.98631161202934e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-sv (GPU)",
+  "seconds": 1.9625648248475045,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 1.9625648248475045
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "emu-mps (GPU)",
+  "seconds": 30.27196432906203,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 30.27196432906203
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "fast",
+  "seconds": 0.05820802110247314,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 9.774236975346184e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "turbo",
+  "seconds": 0.04705210099928081,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 9.774214770885692e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 10,
+  "code": "quench",
+  "seconds": 0.04330658004619181,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 9.7742647309218e-11
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-sv (GPU)",
+  "seconds": 2.471195111051202,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 2.471195111051202
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "emu-mps (GPU)",
+  "seconds": 37.844019890995696,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 37.844019890995696
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "fast",
+  "seconds": 0.06562784896232188,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 4.5425885275562905e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "turbo",
+  "seconds": 0.07546092383563519,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 4.5428105721612155e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 12,
+  "code": "quench",
+  "seconds": 0.04771663388237357,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 4.542699549858753e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-sv (GPU)",
+  "seconds": 2.8048811571206897,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 2.8048811571206897
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "emu-mps (GPU)",
+  "seconds": 45.30874330014922,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 45.30874330014922
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "fast",
+  "seconds": 0.07897682883776724,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 5.3607673855538e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "turbo",
+  "seconds": 0.08675153087824583,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 5.3607673855538e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 14,
+  "code": "quench",
+  "seconds": 0.05212692893110216,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 5.360989430158725e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-sv (GPU)",
+  "seconds": 3.275284495903179,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.275284495903179
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "emu-mps (GPU)",
+  "seconds": 52.89222579007037,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 52.89222579007037
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "fast",
+  "seconds": 0.10254410887137055,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 5.530575997170217e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "turbo",
+  "seconds": 0.11053932085633278,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 5.531075597531299e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 16,
+  "code": "quench",
+  "seconds": 0.05897180503234267,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 5.530742530623911e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 182.03081568237394,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 9.101540784118697
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 10.786743681877851,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 10.786743681877851
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "emu-mps (GPU)",
+  "seconds": 947.0738946041092,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 47.35369473020546
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "fast",
+  "seconds": 0.4590134690515697,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 4,
+  "code": "turbo",
+  "seconds": 0.40094615099951625,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 212.648039823398,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 10.6324019911699
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 15.387900687986985,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 15.387900687986985
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "emu-mps (GPU)",
+  "seconds": 1795.4390790779144,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 89.77195395389572
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "fast",
+  "seconds": 0.7564286701381207,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 6,
+  "code": "turbo",
+  "seconds": 0.25789641705341637,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 267.69923808053136,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 13.384961904026568
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 19.984321165829897,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 19.984321165829897
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "emu-mps (GPU)",
+  "seconds": 2529.147462816909,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 126.45737314084545
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "fast",
+  "seconds": 0.5973830649163574,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 8,
+  "code": "turbo",
+  "seconds": 0.33404697105288506,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 289.33641251642257,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 14.466820625821128
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 25.355362432077527,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 25.355362432077527
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "emu-mps (GPU)",
+  "seconds": 3488.8041432993487,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 174.44020716496743
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "fast",
+  "seconds": 0.8251996380276978,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 10,
+  "code": "turbo",
+  "seconds": 0.40951874083839357,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 367.6314586400986,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 18.38157293200493
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-sv Lindblad (GPU)",
+  "seconds": 197.30448561091907,
+  "n_traj": 100,
+  "timed_traj": 1,
+  "run_seconds": 197.30448561091907
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "emu-mps (GPU)",
+  "seconds": 4134.646689756773,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 206.73233448783867
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "fast",
+  "seconds": 1.048394852085039,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 12,
+  "code": "turbo",
+  "seconds": 0.6439834439661354,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-sv (GPU)",
+  "seconds": 28.95117766293697,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 28.95117766293697
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-mps (GPU)",
+  "seconds": 62.312565450090915,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 62.312565450090915
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "fast",
+  "seconds": 0.17092479695565999,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 8.874811996406606e-11
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "turbo",
+  "seconds": 0.16132925217971206,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 8.874845303097345e-11
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 18,
+  "code": "quench",
+  "seconds": 0.0775196859613061,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 8.874823098636853e-11
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-sv (GPU)",
+  "seconds": 44.99226667219773,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 44.99226667219773
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-mps (GPU)",
+  "seconds": 70.42152154818177,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 70.42152154818177
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "fast",
+  "seconds": 0.7957804850302637,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 1.1480283390596924e-10
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "turbo",
+  "seconds": 0.7466367229353637,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 1.1480283390596924e-10
+ },
+ {
+  "model": "XY",
+  "noisy": false,
+  "n": 20,
+  "code": "quench",
+  "seconds": 0.16416675900109112,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 1.1480261186136431e-10
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 3213.839763379656,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 160.6919881689828
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-mps (GPU)",
+  "seconds": 6861.5248032379895,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 343.0762401618995
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 18,
+  "code": "fast",
+  "seconds": 15.169958441052586,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 18,
+  "code": "turbo",
+  "seconds": 10.024564736057073,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 5142.8356709796935,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 257.1417835489847
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-mps (GPU)",
+  "seconds": 8110.923400921747,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 405.54617004608735
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 20,
+  "code": "fast",
+  "seconds": 76.73226738185622,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "XY",
+  "noisy": true,
+  "n": 20,
+  "code": "turbo",
+  "seconds": 54.717322133947164,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-sv (GPU)",
+  "seconds": 28.315930110169575,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 28.315930110169575
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-mps (GPU)",
+  "seconds": 60.623988383915275,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 60.623988383915275
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "fast",
+  "seconds": 0.20839031203649938,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 9.235147369057728e-12
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "turbo",
+  "seconds": 0.20412600389681756,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 9.235145634334252e-12
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 18,
+  "code": "quench",
+  "seconds": 0.07728230603970587,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 9.235065837054357e-12
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-sv (GPU)",
+  "seconds": 50.248540967004374,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 50.248540967004374
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-mps (GPU)",
+  "seconds": 68.41354292584583,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 68.41354292584583
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "fast",
+  "seconds": 0.9036524489056319,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 1.2425477313726674e-13
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "turbo",
+  "seconds": 0.8610619639512151,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 1.241159952591886e-13
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": false,
+  "n": 20,
+  "code": "quench",
+  "seconds": 0.1682604809757322,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 1.2405354521405343e-13
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 3292.5294189807028,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 164.62647094903514
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-mps (GPU)",
+  "seconds": 6911.963243582286,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 345.5981621791143
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 18,
+  "code": "fast",
+  "seconds": 16.303748968988657,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 18,
+  "code": "turbo",
+  "seconds": 10.538593787932768,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 5465.088123138994,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 273.2544061569497
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-mps (GPU)",
+  "seconds": 7992.937150918879,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 399.64685754594393
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 20,
+  "code": "fast",
+  "seconds": 82.19565503415652,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Heisenberg",
+  "noisy": true,
+  "n": 20,
+  "code": "turbo",
+  "seconds": 57.790057606995106,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-sv (GPU)",
+  "seconds": 3.705473741982132,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 3.705473741982132
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "emu-mps (GPU)",
+  "seconds": 58.394469395978376,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 58.394469395978376
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "fast",
+  "seconds": 0.16465744911693037,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 3.640754364653276e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "turbo",
+  "seconds": 0.18980431091040373,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 3.641031920409432e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 18,
+  "code": "quench",
+  "seconds": 0.06864492292515934,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 3.64161478749736e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-sv (GPU)",
+  "seconds": 4.657234227051958,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 4.657234227051958
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "emu-mps (GPU)",
+  "seconds": 65.44775719079189,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "run_seconds": 65.44775719079189
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "fast",
+  "seconds": 0.665046326816082,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 2.0062840278001204e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "turbo",
+  "seconds": 0.7090869199018925,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 2.006173005497658e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": false,
+  "n": 20,
+  "code": "quench",
+  "seconds": 0.10643922700546682,
+  "n_traj": 1,
+  "timed_traj": 1,
+  "reference": "emu-sv (GPU)",
+  "max_diff_vs_ref": 2.0061174943464266e-12
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 420.76409748289734,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 21.038204874144867
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 14,
+  "code": "emu-mps (GPU)",
+  "seconds": 5215.440696575679,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 260.77203482878394
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 14,
+  "code": "fast",
+  "seconds": 1.4233172740787268,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 14,
+  "code": "turbo",
+  "seconds": 0.7365472391247749,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 474.666484920308,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 23.7333242460154
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 16,
+  "code": "emu-mps (GPU)",
+  "seconds": 6224.769612699747,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 311.23848063498735
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 16,
+  "code": "fast",
+  "seconds": 2.491212798980996,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 16,
+  "code": "turbo",
+  "seconds": 1.5158905070275068,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 544.1425593802705,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 27.207127969013527
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 18,
+  "code": "emu-mps (GPU)",
+  "seconds": 6643.270628117025,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 332.16353140585124
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 18,
+  "code": "fast",
+  "seconds": 7.413364548934624,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 18,
+  "code": "turbo",
+  "seconds": 5.688811907079071,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-sv MC (GPU)",
+  "seconds": 674.5753675559536,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 33.72876837779768
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 20,
+  "code": "emu-mps (GPU)",
+  "seconds": 7585.448182481341,
+  "n_traj": 100,
+  "timed_traj": 5,
+  "run_seconds": 379.27240912406705
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 20,
+  "code": "fast",
+  "seconds": 33.79583945986815,
+  "n_traj": 100,
+  "timed_traj": 100
+ },
+ {
+  "model": "Rydberg",
+  "noisy": true,
+  "n": 20,
+  "code": "turbo",
+  "seconds": 30.13066990999505,
+  "n_traj": 100,
+  "timed_traj": 100
  }
 ]
