@@ -4,7 +4,11 @@
       "Bash(uvx black *)",
       "Bash(uvx --from pyproject-flake8 pflake8 emu_sv/sv_backend.py)",
       "Bash(uvx mypy *)",
-      "Bash(python -m pytest test/emu_sv -q -p no:cacheprovider)"
+      "Bash(python -m pytest test/emu_sv -q -p no:cacheprovider)",
+      "Bash(cd /Users/i.sokolov/Code/emulators; .venv/bin/python -u /tmp/emu_probe/quench_probe.py > /tmp/emu_probe/out.txt 2>&1; tail -60 /tmp/emu_probe/out.txt)"
+    ],
+    "additionalDirectories": [
+      "/tmp/emu_probe"
     ]
   }
 }

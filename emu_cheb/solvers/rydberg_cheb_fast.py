@@ -196,7 +196,7 @@ if triton is not None:
 
 def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequence[float],
            device: str | torch.device = "cuda", group_size: int = 6, stats: dict | None = None,
-           output: Literal["probabilities", "state"] = "probabilities",
+           output: Literal["probabilities", "state"] | None = "probabilities",
            bounds: Literal["gershgorin", "lanczos"] = "gershgorin", memory_bytes: float | None = None,
            on_state=None) -> torch.Tensor:
     """Probabilities |psi_r(t)|^2 (or amplitudes psi_r(t)) of R quenches from |0...0>, at increasing times.
@@ -213,7 +213,8 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
             "bounds_used", "segments" (number of series), "block" (ring length), "output_on_host" (bool), "budget_bytes"
             (device memory the plan could use), "longdouble_eps", and, after a rejected Lanczos interval,
             "lanczos_rejected" (max ||T_k||^2 seen) and "rejected_matvecs" (work discarded).
-        output: "probabilities" (default) or "state".
+        output: "probabilities" (default), "state", or None: nothing is stored or returned, only `on_state` sees psi(t_j)
+            (observables reduced on the fly: memory for the series alone, no (T, R, 2^n) output).
         bounds: "gershgorin" (default, rigorous) or "lanczos" (tighter, guarded; see the module docstring).
         memory_bytes: bytes the solver may use on `device` beyond the Hamiltonian diagonal (default on GPU:
             MEMORY_FRACTION of the free memory; on CPU: HOST_FRACTION of the free host / cgroup memory, no limit if
@@ -225,7 +226,8 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
 
     Returns:
         Tensor (T, R, 2^n) on `device`, contiguous, basis index with atom 0 as the most significant bit: float64
-        probabilities |psi|^2, or complex128 amplitudes psi (exact global phase) with output="state".
+        probabilities |psi|^2, or complex128 amplitudes psi (exact global phase) with output="state"; None with
+        output=None.
 
     Raises:
         ValueError on malformed, complex or non-finite inputs and on H proportional to the identity; MemoryError if
@@ -244,8 +246,10 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         raise ValueError("J, omega and delta must be finite")
     if not np.allclose(J, np.swapaxes(J, -1, -2)):
         raise ValueError("J must be symmetric")
-    if output not in ("probabilities", "state") or bounds not in ("gershgorin", "lanczos"):
-        raise ValueError('output must be "probabilities" or "state", bounds "gershgorin" or "lanczos"')
+    if output not in ("probabilities", "state", None) or bounds not in ("gershgorin", "lanczos"):
+        raise ValueError('output must be "probabilities", "state" or None, bounds "gershgorin" or "lanczos"')
+    if output is None and on_state is None:
+        raise ValueError("output=None returns nothing: pass on_state to read psi(t_j)")
     device = torch.device(device)
     if device.type == "cuda" and device.index is not None and device.index != torch.cuda.current_device():
         with torch.cuda.device(device):  # Triton launches on the current device, not on the tensors' device
@@ -286,7 +290,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         scaled_omega.copy_(0.5 * omega_t / half_width)
 
     # Output size in float64 vectors of R 2^n entries: complex128 amplitudes count twice.
-    out_vectors = len(times) * (1 if output == "probabilities" else 2)
+    out_vectors = 0 if output is None else len(times) * (1 if output == "probabilities" else 2)
     if device.type == "cuda":
         one = torch.ones(1, 1, dtype=torch.float64, device=device)
         one.mm(one)  # creates the cuBLAS handle and workspace now: cublasCreate fails once the budget is taken
@@ -322,7 +326,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         if not max_norm2 <= 1 + GROWTH_TOL:
             del acc
             break
-        if result is None:  # allocated after the first series (its ring is free by now)
+        if result is None and output is not None:  # allocated after the first series (its ring is free by now)
             result = torch.empty(len(times), n_real, dim, dtype=dtype, device="cpu" if on_host else device)
         # acc columns are (Re, Im) interleaved per time, so (rows, T_seg, 2) is a zero-copy view and view_as_complex
         # reinterprets each (Re, Im) pair as one complex128 amplitude (the T_k are real: Re and Im are two real sums).
@@ -336,13 +340,14 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
             # error of the series (truncation and round-off); NaN is mapped to inf so that the NORM_TOL test fails.
             dev = float((p.view(n_real, dim).sum(1) - 1).abs().max())
             norm_dev = max(norm_dev, dev if dev == dev else float("inf"))
-            target = result[j0 + j].view(rows)
-            if output == "probabilities":
-                target.copy_(p)
-            elif on_host:
-                target.copy_(psi[:, j] * phases[j])
-            else:
-                torch.mul(psi[:, j], phases[j], out=target)
+            if output is not None:
+                target = result[j0 + j].view(rows)
+                if output == "probabilities":
+                    target.copy_(p)
+                elif on_host:
+                    target.copy_(psi[:, j] * phases[j])
+                else:
+                    torch.mul(psi[:, j], phases[j], out=target)
             del p
             if on_state is not None:  # opt-in hook: psi(t_j) of every realization, only while it is in `acc`
                 on_state(j0 + j, (psi[:, j] * phases[j]).view(n_real, dim))
@@ -359,7 +364,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         if stats is not None:
             stats.update(rejected)
         return out
-    if on_host:
+    if on_host and result is not None:
         result = result.to(device)
     if stats is not None:
         stats.update(matvecs=matvecs, lanczos_matvecs=lanczos_matvecs, half_width=half_width, center=center,

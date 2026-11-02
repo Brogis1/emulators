@@ -113,7 +113,7 @@ if triton is not None:
 
 def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequence[float],
            device: str | torch.device = "cuda", stats: dict | None = None,
-           output: Literal["probabilities", "state"] = "probabilities",
+           output: Literal["probabilities", "state"] | None = "probabilities",
            bounds: Literal["gershgorin", "lanczos"] = "gershgorin", memory_bytes: float | None = None,
            on_state=None) -> torch.Tensor:
     """Probabilities |psi_r(t)|^2 (or amplitudes psi_r(t)) of R Heisenberg quenches from |0...0>, at increasing times.
@@ -126,8 +126,10 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
     """
     times = _validated_times(times_us)
     J, omega, delta = _validated(J, omega, delta)
-    if output not in ("probabilities", "state") or bounds not in ("gershgorin", "lanczos"):
-        raise ValueError('output must be "probabilities" or "state", bounds "gershgorin" or "lanczos"')
+    if output not in ("probabilities", "state", None) or bounds not in ("gershgorin", "lanczos"):
+        raise ValueError('output must be "probabilities", "state" or None, bounds "gershgorin" or "lanczos"')
+    if output is None and on_state is None:
+        raise ValueError("output=None returns nothing: pass on_state to read psi(t_j)")
     device = torch.device(device)
     if device.type == "cuda" and device.index is not None and device.index != torch.cuda.current_device():
         with torch.cuda.device(device):  # Triton launches on the current device, not on the tensors' device
@@ -137,7 +139,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
     ham = _hamiltonian(J, omega, delta, device, bounds)
     step, center, half_width = ham.step, ham.center, ham.half_width
 
-    out_vectors = len(times) * (1 if output == "probabilities" else 2)
+    out_vectors = 0 if output is None else len(times) * (1 if output == "probabilities" else 2)
     budget, host_free = _budget(device, memory_bytes)
     host_vectors = HOST_FRACTION * host_free / (8 * rows) if device.type == "cuda" and host_free is not None else 0.0
     segments, block, on_host = ryd._plan(times, half_width, budget / (8 * rows), out_vectors, host_vectors)
@@ -157,7 +159,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         if not max_norm2 <= 1 + GROWTH_TOL:
             del acc
             break
-        if result is None:
+        if result is None and output is not None:
             result = torch.empty(len(times), n_real, dim, dtype=dtype, device="cpu" if on_host else device)
         z = acc.view(rows, j1 - j0, 2)  # (Re, Im) of sum_k c_k(t_j) T_k, without the phase e^{-i c t_j}
         psi = torch.view_as_complex(z)
@@ -168,13 +170,14 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
             # e^{-iHt} is unitary: sum_x P(x) - 1 per realization measures truncation and round-off together
             dev = float((p.view(n_real, dim).sum(1) - 1).abs().max())
             norm_dev = max(norm_dev, dev if dev == dev else float("inf"))
-            target = result[j0 + j].view(rows)
-            if output == "probabilities":
-                target.copy_(p)
-            elif on_host:
-                target.copy_(psi[:, j] * phases[j])
-            else:
-                torch.mul(psi[:, j], phases[j], out=target)
+            if output is not None:
+                target = result[j0 + j].view(rows)
+                if output == "probabilities":
+                    target.copy_(p)
+                elif on_host:
+                    target.copy_(psi[:, j] * phases[j])
+                else:
+                    torch.mul(psi[:, j], phases[j], out=target)
             del p
             if on_state is not None:  # opt-in hook: psi(t_j) of every realization, only while it is in `acc`
                 on_state(j0 + j, (psi[:, j] * phases[j]).view(n_real, dim))
@@ -189,7 +192,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         if stats is not None:
             stats.update(rejected)
         return out
-    if on_host:
+    if on_host and result is not None:
         result = result.to(device)
     if stats is not None:
         stats.update(matvecs=matvecs, lanczos_matvecs=ham.lanczos_matvecs, half_width=half_width, center=center,

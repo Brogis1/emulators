@@ -75,3 +75,25 @@ def test_quench_hook_gives_psi_without_returning_states(solver):
     states = module.evolve(J, omega, delta, times, device="cpu", output="state")
     assert all(torch.allclose(seen[j], states[j], atol=1e-14) for j in seen)  # the same amplitudes, phase included
     assert torch.equal(P, module.evolve(J, omega, delta, times, device="cpu", on_state=lambda *args: None))
+
+
+@pytest.mark.parametrize("solver", ["rydberg", "heisenberg"])
+def test_quench_output_none_streams_psi_only(solver):
+    """output=None: nothing is stored or returned, on_state sees the same psi(t_j) as with stored probabilities, and
+    the planner budgets no output (observables reduced on the fly at sizes where (T, R, 2^n) would not fit)."""
+    rng = np.random.default_rng(3)
+    R, n, times = 2, 4, np.array([0.0, 0.4, 0.9])
+    J = rng.uniform(0, 5, (R, n, n))
+    J = (J + np.swapaxes(J, 1, 2)) / 2 * (1 - np.eye(n))
+    if solver == "heisenberg":
+        J = np.stack([J, 0.5 * J, -0.3 * J], 1)
+    module = rydberg_cheb_fast if solver == "rydberg" else heisenberg_cheb_fast
+    omega, delta = rng.uniform(1, 4, (R, n)), rng.uniform(-2, 2, (R, n))
+    P = module.evolve(J, omega, delta, times, device="cpu")
+    seen = {}
+    out = module.evolve(J, omega, delta, times, device="cpu", output=None,
+                        on_state=lambda j, psi: seen.__setitem__(j, psi.abs().square()))
+    assert out is None and sorted(seen) == list(range(len(times)))
+    assert all(torch.allclose(seen[j], P[j], atol=1e-14) for j in seen)
+    with pytest.raises(ValueError, match="on_state"):
+        module.evolve(J, omega, delta, times, device="cpu", output=None)
