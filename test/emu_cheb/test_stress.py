@@ -14,11 +14,14 @@ import time
 
 import numpy as np
 import pytest
+import torch
 
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
 from emu_cheb.solvers import rydberg_cheb_fast as ryd
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # stress_cases, next to this file
+
+import stress_cases as sc  # noqa: E402
 
 TIER = os.environ.get("EMU_CHEB_STRESS")
 DEVICE = os.environ.get("EMU_CHEB_DEVICE", "cpu")
@@ -80,3 +83,31 @@ def test_cases_are_well_formed():
                 assert c.n <= (5 if tier == "light" else 16), c.id
     assert {c.positions.shape[1] for c in sc.quench_cases("light")} == {2, 3}  # 1D / 2D layouts and 3D ones
     assert len(sc.noisy_backend_cases()) > 0
+
+
+# ---------------------------------------------------------------- light: quench solvers vs dense expm
+
+
+def _ids(case):
+    return case.id
+
+
+@light
+@pytest.mark.parametrize("case", sc.quench_cases("light") + sc.random_cases("light", "quench", DRAWS, SEED), ids=_ids)
+def test_quench_vs_dense(case):
+    """psi(t) of both quench solvers, both spectral bounds, against dense expm; equal <n_i> on symmetric registers."""
+    module, J, omega, delta, times = sc.quench_inputs(case)
+    reference = module._dense_reference(J[0], omega[0], delta[0], times)
+    failures = []
+    for bounds in ("gershgorin", "lanczos"):
+        stats: dict = {}
+        t0 = time.perf_counter()
+        psi = module.evolve(J, omega, delta, times, device=DEVICE, output="state", bounds=bounds, stats=stats)
+        psi = psi.cpu().numpy()[:, 0]
+        failures += check("quench_vs_dense", case, np.abs(psi - reference).max(), 1e-10, bounds=bounds,
+                          seconds=time.perf_counter() - t0, matvecs=stats["matvecs"], segments=stats["segments"],
+                          half_width=stats["half_width"], bounds_used=stats["bounds_used"])
+        if case.shape in sc.SYMMETRIC and case.drive != "local":
+            occ = ryd.moments(torch.as_tensor(np.abs(psi) ** 2), case.n)[0]
+            failures += check("quench_symmetry", case, (occ - occ[:, :1]).abs().max(), 1e-10, bounds=bounds)
+    assert not failures, failures
