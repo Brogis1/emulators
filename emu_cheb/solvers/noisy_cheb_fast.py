@@ -46,18 +46,18 @@ non-Hermitian Chebyshev series, is derived in noisy_cheb and not repeated here):
   non-increasing and the first time it reaches the threshold r lies in [t0, t1] iff ||psi(t1)||^2 <= r [1, 2]. A row
   with ||psi(t1)||^2 > r did not jump, whatever happened inside, and needs no probe: one coefficient column per row.
 * The jump time is noisy_cheb's. A row that crossed is propagated again from its own t0 to Chebyshev-Lobatto probes.
-  A window longer than noisy_cheb's segment cap (w * window > PROBES_MAX - PROBES_MIN) is only bracketed: the
+  A window longer than noisy_cheb's segment cap (w * window > _probe_window(PROBES_MAX)) is only bracketed: the
   crossing lies between the last probe above r and the first one below (monotone norm: exact), and that bracket is
-  probed again. A short window gets noisy_cheb's probe count M + 1 = PROBES_MIN + ceil(w * window) + 1 and its root of
+  probed again. A short window gets noisy_cheb's probe count M + 1 = _probe_count(w * window) + 1 and its root of
   the barycentric interpolant of the norm [5]. The nodes differ from noisy_cheb's (other window), so tau agrees to the
   interpolation error, ~1e-13 in the norm (stats["jump_norm_dev"] = max |N(tau) - r|), not bit for bit.
 * Same random numbers, same jump. Row b reads only its own stream, in noisy_cheb's order, and the jump is
   noisy_cheb._Model._jump on the row's state in complex128: same operator, same new threshold.
 Cost per segment of length s (K ~ w s + O((w s)^{1/3}) terms, R rows of D = 2^n amplitudes): K step launches on the
 (R, D) block instead of R K single-row launches; one (1 x K) @ (K x R D) product per ring instead of noisy_cheb's
-R products of (M + 1) x K with M ~ 16 + w s probes; segments end at output times and piece boundaries, and when
-rho > 1 every ln(SERIES_GROWTH) / (w ln rho) us, not every 48 / w us. A jump adds one probed series over the row's
-window (plus a bracketing pass when it is long), one short series to tau, and a restart from tau to t1.
+R products of (M + 1) x K with M ~ 16 + w s + 5 (w s)^(1/3) probes; segments end at output times and piece boundaries,
+and when rho > 1 every ln(SERIES_GROWTH) / (w ln rho) us, not every 32.1 / w us. A jump adds one probed series over
+the row's window (plus a bracketing pass when it is long), one short series to tau, and a restart from tau to t1.
 
 References:
 [1] J. Dalibard, Y. Castin & K. Mølmer, Wave-function approach to dissipative processes in quantum optics, Phys. Rev.
@@ -438,11 +438,12 @@ class _Batch:
         within its window: probes, recursive bracketing when the window is long, interpolated root.
 
         Each pass runs one batched series from `start` (row b at time offset[b]) to the m + 1 Chebyshev-Lobatto nodes
-        s_j = W_b (1 - cos(pi j / m)) / 2 of its window W_b, with m = PROBES_MIN + ceil(w max_b W_b) <= PROBES_MAX.
-        N_b(s_j) is non-increasing in j; with k the first node at or below r_b, the crossing lies in [s_{k-1}, s_k].
-        Short window (w W_b <= PROBES_MAX - PROBES_MIN, noisy_cheb's segment cap): tau = root in that interval of the
-        barycentric interpolant of N_b through the m + 1 nodes (noisy_cheb._interpolated_root [5]; m is at least
-        noisy_cheb's count for this window, so the interpolation error is as small). Long window: the interpolant over
+        s_j = W_b (1 - cos(pi j / m)) / 2 of its window W_b, with m = noisy_cheb._probe_count(w max_b W_b) <=
+        PROBES_MAX. N_b(s_j) is non-increasing in j; with k the first node at or below r_b, the crossing lies in
+        [s_{k-1}, s_k]. Short window (w W_b <= noisy_cheb._probe_window(PROBES_MAX), noisy_cheb's segment cap):
+        tau = root in that interval of the barycentric interpolant of N_b through the m + 1 nodes
+        (noisy_cheb._interpolated_root [5]; m is at least noisy_cheb's count for this window, so the interpolation
+        error is as small). Long window: the interpolant over
         it is not trusted; the bracket [s_{k-1}, s_k] (exact by monotonicity, ~pi W_b / (2 m) wide) becomes the next
         window, started from the state at s_{k-1}. Finally psi(tau) = one short series from the state at s_{k-1}."""
         J = len(thresholds)
@@ -457,7 +458,7 @@ class _Batch:
             # probes over each row's window (one batched series); a window too long for PROBES_MAX probes is only
             # bracketed (the norm is monotone, so the bracket is exact) and refined on the next pass
             # one m for all rows of the pass (the longest window sets it): shorter windows get more probes than needed
-            m = int(min(ref.PROBES_MAX, ref.PROBES_MIN + math.ceil(h.w * window[todo].max())))
+            m = min(ref.PROBES_MAX, ref._probe_count(h.w * window[todo].max()))
             nodes = window[todo, None] * (1 - np.cos(np.pi * np.arange(m + 1) / m)) / 2  # (rows, m + 1), increasing
             states = self._propagate(h, step, start, nodes)  # (len(todo), m + 1, dim)
             norms = states.abs().square().sum(2).double().cpu().numpy()
@@ -466,7 +467,7 @@ class _Batch:
                 below = np.nonzero(norms[a] <= thresholds[row])[0]
                 k = int(below[0]) if below.size else m  # round-off: the end check said "below"
                 k = max(k, 1)  # N(s_0) > r: the crossing is never before s_1 (round-off guard)
-                if h.w * window[row] <= ref.PROBES_MAX - ref.PROBES_MIN:
+                if h.w * window[row] <= ref._probe_window(ref.PROBES_MAX):
                     tau[row] = offset[row] + ref._interpolated_root(nodes[a], norms[a], thresholds[row], k - 1)
                     # a copy, not a view: a view would keep the whole (rows, probes, 2^n) block alive into the
                     # next refinement pass (two blocks at once: out of memory at n = 20)

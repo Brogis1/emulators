@@ -519,7 +519,7 @@ class _TurboBatch(fast._Batch):
         todo = np.arange(J)
         window = np.asarray(window_us, float).copy()
         while len(todo):
-            m = int(min(ref.PROBES_MAX, ref.PROBES_MIN + math.ceil(h.w * window[todo].max())))
+            m = min(ref.PROBES_MAX, ref._probe_count(h.w * window[todo].max()))
             nodes = window[todo, None] * (1 - np.cos(np.pi * np.arange(m + 1) / m)) / 2
             states = self._propagate_rows(h, [jrows[a] for a in todo], start, nodes)
             norms = states.abs().square().sum(2).double().cpu().numpy()
@@ -527,7 +527,7 @@ class _TurboBatch(fast._Batch):
             for a, row in enumerate(todo):
                 below = np.nonzero(norms[a] <= thresholds[row])[0]
                 k = max(int(below[0]) if below.size else m, 1)
-                if h.w * window[row] <= ref.PROBES_MAX - ref.PROBES_MIN:
+                if h.w * window[row] <= ref._probe_window(ref.PROBES_MAX):
                     tau[row] = offset[row] + ref._interpolated_root(nodes[a], norms[a], thresholds[row], k - 1)
                     # a copy, not a view: a view would keep the whole (rows, probes, 2^n) block alive into the
                     # next refinement pass (two blocks at once: out of memory at n = 20)

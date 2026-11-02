@@ -133,7 +133,8 @@ TRAJ_STATS = dict(trajectories=0, jumps=0, leaks=0, segments=0, matvecs=0, jump_
 @pytest.mark.parametrize("case", sc.noisy_cases("light"), ids=_ids)
 def test_noisy_engines(case):
     """reference = dense quantum jumps (same random numbers); fast = turbo trajectory by trajectory; turbo's mean =
-    dense Lindblad (z <= 5; 200 trajectories: 400 made the family take ~10 min, 4 of them in one case)."""
+    dense Lindblad (z <= 5; 200 trajectories: 400 made the family take ~10 min, 4 of them in one case), and its
+    jump_norm_dev <= 1e-13."""
     sd, fr = sc.sequence_data(case), sc.fractions(case)
     model = noisy_cheb._Model(sd, torch.device("cpu"))
     out_times = model.output_times(fr)
@@ -168,6 +169,9 @@ def test_noisy_engines(case):
         z = ((occ.mean(0) - occ_exact).abs() / (occ.std(0) / n_traj ** 0.5).clamp(min=1e-3)).max()
         failures += check("noisy_turbo_vs_lindblad", case, z, 5.0, n_traj=n_traj, seconds=seconds,
                           jumps=res.stats["jumps"])
+        # |N(tau) - r| at the located jumps: the probe count's Bessel margin (noisy_cheb._probe_count) under turbo's
+        # tight Lanczos bounds (a margin of 16 gave 1.6e-10)
+        failures += check("noisy_turbo_jump_norm", case, res.stats["jump_norm_dev"], 1e-13, jumps=res.stats["jumps"])
     except Exception as e:
         failures += check("noisy_turbo_vs_lindblad", case, float("inf"), 5.0, n_traj=n_traj,
                           exception=f"{type(e).__name__}: {e}"[:300])
