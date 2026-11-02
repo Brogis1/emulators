@@ -5,7 +5,8 @@ Optimizations:
    model) evolve as the rows of one (R, 2^n) block: one kernel launch per Chebyshev step for all rows, H read once
    per tile. R is set by the memory budget.
 2. Jump detection at segment ends. The no-jump norm is non-increasing, so ||psi(t1)||^2 > r proves that no jump
-   happened in [t0, t1]: segments run between output times / piece boundaries with a single accumulator per row.
+   happened in [t0, t1]: segments run between output times / piece boundaries (cut further only by the round-off cap
+   rho^(w s) <= SERIES_GROWTH when rho > 1) with a single accumulator per row.
    Only rows that jump pay for probes: Chebyshev-Lobatto probes over the segment (bracketed recursively when it is
    long), the root of the norm interpolant, one short series to the jump time (as noisy_cheb).
 3. Coefficient cache: segments of equal length share their Bessel tables.
@@ -30,10 +31,17 @@ Self-check: python -m emu_cheb.solvers.noisy_cheb_fast (CPU, 3 atoms).
 
 Why the trajectories are noisy_cheb's (the physics, H_eff = H - i G, G = 1/2 sum L^dag L, the jump rule and the
 non-Hermitian Chebyshev series, is derived in noisy_cheb and not repeated here):
-* Any segmentation gives the same states. Both engines compute psi(t0 + s) = e^{-i c s} sum_k c_k(w s) T_k(H~) psi(t0),
-  c_k(a) = (2 - [k = 0]) (-i)^k J_k(a), cut where |J_k| rho^k < 1e-16 [3, 4]. The sum is e^{-i H_eff s} psi(t0) for
-  any s and any interval [c - w, c + w] that encloses the numerical range, so longer segments (item 2) and a wider
-  common interval (item 5) change psi only by round-off (measured <= 2e-14 against noisy_cheb).
+* Segmentation changes psi only by round-off, if segments are capped when rho > 1. Both engines compute
+  psi(t0 + s) = e^{-i c s} sum_k c_k(w s) T_k(H~) psi(t0), c_k(a) = (2 - [k = 0]) (-i)^k J_k(a), cut where
+  |J_k| rho^k < 1e-16 [3, 4]. The sum is e^{-i H_eff s} psi(t0) for any s and any interval [c - w, c + w] that
+  encloses the numerical range, so longer segments (item 2) and a wider common interval (item 5) leave the exact
+  result unchanged. Not its round-off: with a non-Hermitian H~ (rho > 1: relaxation, eff_noise, leakage; not Pauli
+  noise) ||T_k psi|| grows up to ~rho^k, the terms reach ~rho^(w s) ||psi|| and cancel to a norm <= ||psi||, leaving
+  ~eps rho^(w s) in psi and in the norm that decides the jumps. Uncapped, a 1 us segment at rho = 1.13, w = 664
+  rad/us had terms ~1e25-1e29: norms grew inside the segment, half the jumps were missed, <n> off by 0.25. So segments
+  are cut where rho^(w s) = SERIES_GROWTH (_max_segment_ns; noisy_cheb's probe cap on w s plays that role there),
+  and a series whose output norm exceeds its input's (impossible: G >= 0) raises FloatingPointError
+  (_check_contraction). Measured against noisy_cheb, same streams: <= 2e-14.
 * The end value decides whether a jump happened. d ||psi||^2 / dt = -2 <psi|G|psi> <= 0 (G >= 0), so the norm is
   non-increasing and the first time it reaches the threshold r lies in [t0, t1] iff ||psi(t1)||^2 <= r [1, 2]. A row
   with ||psi(t1)||^2 > r did not jump, whatever happened inside, and needs no probe: one coefficient column per row.
@@ -47,9 +55,9 @@ non-Hermitian Chebyshev series, is derived in noisy_cheb and not repeated here):
   noisy_cheb._Model._jump on the row's state in complex128: same operator, same new threshold.
 Cost per segment of length s (K ~ w s + O((w s)^{1/3}) terms, R rows of D = 2^n amplitudes): K step launches on the
 (R, D) block instead of R K single-row launches; one (1 x K) @ (K x R D) product per ring instead of noisy_cheb's
-R products of (M + 1) x K with M ~ 16 + w s probes; segments end only at output times and piece boundaries, not every
-48 / w us. A jump adds one probed series over the row's window (plus a bracketing pass when it is long), one short
-series to tau, and a restart from tau to t1.
+R products of (M + 1) x K with M ~ 16 + w s probes; segments end at output times and piece boundaries, and when
+rho > 1 every ln(SERIES_GROWTH) / (w ln rho) us, not every 48 / w us. A jump adds one probed series over the row's
+window (plus a bracketing pass when it is long), one short series to tau, and a restart from tau to t1.
 
 References:
 [1] J. Dalibard, Y. Castin & K. Mølmer, Wave-function approach to dissipative processes in quantum optics, Phys. Rev.
@@ -82,6 +90,17 @@ from . import rydberg_cheb_fast as ryd
 # size is the memory budget divided by this (run_sequence_data); H~ itself is shared by all rows and not counted.
 BLOCK = 32  # ring length (vectors per row)
 ROW_VECTORS = BLOCK + ref.PROBES_MAX + 8  # complex vectors per row at the peak (ring, probe accumulators, states)
+# Segment cap when rho > 1 (_max_segment_ns): rho^(w s) <= SERIES_GROWTH. The series' terms reach ~rho^(w s) ||psi||
+# and cancel to <= ||psi||, so the round-off is ~eps rho^(w s): 1e4 bounds it by eps CROUZEIX 1e4 = 5e-12 in complex128
+# (3 decades below the 1e-8 trajectory tolerances) and 1.4e-3 in complex64 (where GROWTH_SLACK is 1e-3); the bound is
+# pessimistic (actual terms ~ rho^(0.6-0.8 w s)). Measured on 2 atoms, rho = 1.131, w = 664 rad/us, 2 us, 200
+# trajectories, per-trajectory max |d<n>| against noisy_cheb (same streams) and Chebyshev matvecs:
+#   SERIES_GROWTH  1e2      1e4      1e6      1e8      1e10     uncapped
+#   max |d<n>|     1e-15    1e-15    5e-15    3e-14    2e-13    0.25 bias (z = 17 against Lindblad), half the jumps
+#   matvecs        29.5k    33.0k    36.5k    39.0k    40.6k    (segments 222 / 156 / 129 / 119 / 104 / 43)
+# Shorter segments cut fewer tail terms (the 1e-16 cut on |J_k| rho^k), so the cap costs no matvecs, only segments.
+# complex64 at 1e4: max |d<n>| 7e-7 against complex128, same jumps.
+SERIES_GROWTH = 1e4
 
 
 def simulate(sequence, noise_model=None, n_trajectories: int = 1, eval_fractions: Sequence[float] = (1.0,),
@@ -316,8 +335,9 @@ class _Batch:
                         corr=torch.zeros(T, n_total, n_total, dtype=torch.float64, device=self.device),
                         occ=torch.zeros(R, T, n_total, dtype=torch.float64),
                         leaked=torch.zeros(R, T, n_total, dtype=torch.bool))
-        # segment ends common to every row: output times and piece boundaries (no length cap, unlike noisy_cheb: the
-        # end check needs no probes, and _locate brackets long windows itself)
+        # segment ends common to every row: output times and piece boundaries, plus the round-off cap of
+        # _max_segment_ns under non-Hermitian noise (no probe cap, unlike noisy_cheb: the end check needs no probes,
+        # and _locate brackets long windows itself)
         ends = sorted({float(x) for x in self.out_times} | {float(p[1]) for p in model.pieces})
         t, j = 0.0, 0
         j = self._record(groups, t, j)
@@ -325,10 +345,24 @@ class _Batch:
             if t1 <= t + 1e-9:
                 continue
             p = next(k for k, piece in enumerate(model.pieces) if piece[0] <= t + 1e-9 < piece[1])
-            groups = self._segment(groups, p, t, t1)
-            t = t1
+            while t < t1 - 1e-9:
+                t2 = min(t1, t + self._max_segment_ns(groups, p))
+                groups = self._segment(groups, p, t, t2)
+                t = t2
             j = self._record(groups, t, j)
         return self.res
+
+    def _max_segment_ns(self, groups, p):
+        """Longest segment (ns) whose series keeps its round-off small: rho^(w s) <= SERIES_GROWTH for every group.
+
+        The series sums c_k T_k(H~) psi with ||T_k psi|| up to CROUZEIX rho^k ||psi|| and |c_k| ~ |J_k(w s)| (order 1
+        up to k ~ w s), so its terms reach ~rho^(w s) ||psi|| while the sum, e^{-i H_eff s} psi, has norm <= ||psi||:
+        the cancellation leaves ~eps rho^(w s) ||psi|| of round-off in the state and in the norm that decides the jumps.
+        rho = 1 (Pauli noise, Hermitian H~ up to a constant decay): no cap. Integer ns when >= 1 ns, so that the
+        equal-length pieces of a long segment share their Bessel table (_coef_cached)."""
+        cap = min((1000 * math.log(SERIES_GROWTH) / (h.w * math.log(h.rho)) for h in
+                   (self.ham(p, a)[0] for a in groups) if h.rho > 1), default=math.inf)
+        return math.floor(cap) if 1 <= cap < math.inf else cap
 
     def _record(self, groups, t, j):
         while j < len(self.out_times) and abs(self.out_times[j] - t) < 1e-9:
@@ -517,8 +551,18 @@ class _Batch:
         s = np.asarray(offsets_us, float)
         phase = np.exp(-1j * np.longdouble(h.center.real) * s.astype(np.longdouble)).astype(complex)
         factor = torch.as_tensor(phase * np.exp(h.center.imag * s), device=psi.device).to(self.dtype)
-        states = acc.permute(1, 0, 2) if shared else acc  # (R, m, dim) view, no copy
-        return states.mul_(factor[:, :, None])
+        states = (acc.permute(1, 0, 2) if shared else acc).mul_(factor[:, :, None])  # (R, m, dim) view, no copy
+        self._check_contraction(states, norm0)
+        return states
+
+    def _check_contraction(self, states, norm0):
+        """Guard: ||e^{-i H_eff s} psi|| <= ||psi|| for every s (G >= 0), so an output norm above its input's by more
+        than round-off means the series' cancellation destroyed the state (segment too long for its rho:
+        _max_segment_ns) or the bounds are wrong. FloatingPointError instead of silently wrong jumps."""
+        slack = 1e-3 if self.dtype == torch.complex64 else ref.GROWTH_SLACK  # as the ellipse guard of flush
+        growth = float((states.norm(dim=2) / norm0[:, None]).max())
+        if not growth <= 1 + slack:
+            raise FloatingPointError(f"series output norm {growth:.3e} x its input's: round-off destroyed the state")
 
 
 @lru_cache(maxsize=256)

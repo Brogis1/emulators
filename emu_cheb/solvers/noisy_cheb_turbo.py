@@ -33,7 +33,9 @@ Algebra (only what differs from noisy_cheb_fast; H_eff = H - i G, the jump rule 
 Chebyshev series [3, 4] are derived in noisy_cheb's docstring, batching and segment-end detection in noisy_cheb_fast's):
 * Why the trajectories do not change. The series computes e^{-i H_eff t} psi = e^{-i c t} sum_k c_k(w t) T_k(H~) psi
   with H~ = (H_eff - c) / w for ANY (c, w, rho) whose ellipse E_rho (foci +/-1) contains the numerical range of H~:
-  the interval only sets the number of terms (~ w t + a few, cut where |J_k(w t)| rho^k < 1e-16) and the round-off.
+  the interval only sets the number of terms (~ w t + a few, cut where |J_k(w t)| rho^k < 1e-16) and the round-off
+  (~eps rho^(w t): segments are capped by noisy_cheb_fast._Batch._max_segment_ns from the batch's own (w, rho), so
+  turbo's segment ends may differ from fast's when rho > 1; the states agree to round-off).
   So a per-batch union over rows and pieces (wider) and a Lanczos interval (tighter) give the same states. Each
   sample i keeps stream i of SeedSequence(seed).spawn whatever its batch, drawn in noisy_cheb's order (threshold r;
   per jump: operator choice, then the new r). Jump times are roots of ||psi(t)||^2 = r to working precision by
@@ -612,7 +614,9 @@ class _TurboBatch(fast._Batch):
         s = offsets_us
         phase = np.exp(-1j * np.longdouble(h.center.real) * s.astype(np.longdouble)).astype(complex)
         factor = torch.as_tensor(phase * np.exp(h.center.imag * s), device=psi.device).to(self.dtype)
-        return out[:, :m].mul_(factor[:, :, None])
+        states = out[:, :m].mul_(factor[:, :, None])
+        self._check_contraction(states, psi.norm(dim=1))
+        return states
 
 
 class _TurboBatchV(_TurboBatch):
