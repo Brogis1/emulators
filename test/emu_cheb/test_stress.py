@@ -9,6 +9,7 @@ One case alone: pytest test/emu_cheb/test_stress.py -k "rydberg-square4-big_omeg
 import json
 import os
 import pathlib
+import sys
 import time
 
 import numpy as np
@@ -16,6 +17,8 @@ import pytest
 
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
 from emu_cheb.solvers import rydberg_cheb_fast as ryd
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))  # stress_cases, next to this file
 
 TIER = os.environ.get("EMU_CHEB_STRESS")
 DEVICE = os.environ.get("EMU_CHEB_DEVICE", "cpu")
@@ -58,3 +61,22 @@ def test_series_length_guard():
     with pytest.raises(ValueError, match="MAX_SERIES_TERMS"):
         hcf.evolve(np.stack([J[0]] * 3)[None], omega, delta, [0.0, 40.0], device="cpu")
     assert time.perf_counter() - t0 < 10
+
+
+def test_cases_are_well_formed():
+    """Unique ids per family, positions of the right dimension and spacing, sizes as in the spec tables."""
+    import stress_cases as sc
+    for tier in ("light", "heavy"):
+        for family in (sc.quench_cases(tier), sc.noisy_cases(tier), sc.backend_cases(tier),
+                       sc.random_cases(tier, "quench", 10, 0), sc.random_cases(tier, "backend", 10, 0)):
+            ids = [c.id for c in family]
+            assert len(ids) == len(set(ids)), [i for i in ids if ids.count(i) > 1][:3]
+            for c in family:
+                assert c.positions.ndim == 2 and c.positions.shape[1] in (2, 3) and c.n >= 1, c.id
+                if c.n > 1:
+                    r = np.linalg.norm(c.positions[:, None] - c.positions[None], axis=-1)[np.triu_indices(c.n, 1)]
+                    assert r.min() >= 2.5 - 1e-9, (c.id, r.min())
+                assert np.all(np.diff(c.times) >= 0) and c.times[0] == 0, c.id
+                assert c.n <= (5 if tier == "light" else 16), c.id
+    assert {c.positions.shape[1] for c in sc.quench_cases("light")} == {2, 3}  # 1D / 2D layouts and 3D ones
+    assert len(sc.noisy_backend_cases()) > 0
