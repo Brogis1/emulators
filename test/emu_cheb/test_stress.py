@@ -8,6 +8,7 @@ by emu_cheb/notebooks/stress_tests.ipynb. Tables: docs/superpowers/specs/2026-11
 One case alone: pytest test/emu_cheb/test_stress.py -k "rydberg-square4-big_omega-long"."""
 import dataclasses
 import json
+import logging
 import os
 import pathlib
 import sys
@@ -17,9 +18,11 @@ import numpy as np
 import pytest
 import torch
 
+from emu_cheb import ChebBackend, ChebConfig
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
 from emu_cheb.solvers import noisy_cheb, noisy_cheb_fast, noisy_cheb_turbo
 from emu_cheb.solvers import rydberg_cheb_fast as ryd
+from emu_sv import SVBackend, SVConfig
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # stress_cases, next to this file
 
@@ -197,4 +200,47 @@ def test_noisy_turbo_mixed_widths():
         except Exception as e:
             failures += check("noisy_turbo_mixed_widths", case, float("inf"), 1e-8, bounds=bounds,
                               exception=f"{type(e).__name__}: {e}"[:300])
+    assert not failures, failures
+
+
+# ---------------------------------------------------------------- backends: ChebBackend vs emu-sv / emu-mps
+
+
+def _stack(results, tag):
+    return torch.stack([torch.as_tensor(v) for v in getattr(results, tag)]).cpu()
+
+
+def compare_noiseless(case, tol, reference):
+    """Occupations, correlations (absolute) and energy (relative to max(1, |E|)) of ChebBackend against emu-sv
+    (krylov_tolerance 1e-12) or emu-mps (bond dimension 2^(n/2): exact up to TDVP's step error)."""
+    name = f"backend_vs_{reference}"
+    try:
+        seq, extra = sc.pulser_sequence(case)
+        kw = dict(initial_state=sc.initial_state(case), gpu=DEVICE == "cuda", log_level=logging.WARN, **extra)
+        t0 = time.perf_counter()
+        backend = ChebBackend(seq, config=ChebConfig(observables=sc.observables(case), **kw))
+        cheb = backend.run()
+        t_cheb, t0 = time.perf_counter() - t0, time.perf_counter()
+        if reference == "emu-sv":
+            ref = SVBackend(seq, config=SVConfig(observables=sc.observables(case), krylov_tolerance=1e-12, **kw)).run()
+        else:
+            from emu_mps import MPSBackend, MPSConfig
+            ref = MPSBackend(seq, config=MPSConfig(observables=sc.observables(case), precision=1e-10,
+                                                   max_bond_dim=2 ** (case.n // 2), optimize_qubit_ordering=False,
+                                                   **kw)).run()
+        t_ref = time.perf_counter() - t0
+        error = max(float((_stack(cheb, t) - _stack(ref, t)).abs().max()) for t in ("occupation", "correlation_matrix"))
+        energy = _stack(ref, "energy")
+        error = max(error, float((_stack(cheb, "energy") - energy).abs().max()) / max(1.0, float(energy.abs().max())))
+        extras = dict(engine=backend.raw.stats["optimization"], seconds=t_cheb, ref_seconds=t_ref)
+    except Exception as e:
+        # backend / reference errors must reach the results file, not only the test log
+        return check(name, case, float("inf"), tol, exception=f"{type(e).__name__}: {e}"[:300])
+    return check(name, case, error, tol, **extras)
+
+
+@light
+@pytest.mark.parametrize("case", sc.backend_cases("light") + sc.random_cases("light", "backend", DRAWS, SEED), ids=_ids)
+def test_backend_vs_emu_sv(case):
+    failures = compare_noiseless(case, 1e-8, "emu-sv")
     assert not failures, failures
