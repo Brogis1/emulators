@@ -152,6 +152,8 @@ except ImportError:  # CPU-only installs: torch implementation of the step
 C6_RYD60 = 865723.02  # rad um^6 / us, Rydberg level 60 (public pulser AnalogDevice value)
 # ~eps / 2: the dropped tail is below the rounding of a float64 amplitude of modulus <= 1.
 BESSEL_TOL = 1e-16  # Chebyshev series truncated where |J_k(w t_max)| < BESSEL_TOL
+MAX_SERIES_TERMS = 2_000_000  # one series' length cap (w t_max): beyond it the Bessel table (K x 2T float64) and K
+# matvecs make a run of hours that is almost always a mistake (atoms far too close, wrong units); raise it to force.
 NORM_TOL = 1e-12  # the run stops if max |sum_x P(x) - 1| exceeds this
 # Valid interval: ||T_k||^2 <= 1 up to round-off (<= 1e-13), so 1e-9 never fires on round-off alone.
 GROWTH_TOL = 1e-9  # guard: max ||T_k||^2 above 1 + GROWTH_TOL means the interval misses part of the spectrum
@@ -230,7 +232,8 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         output=None.
 
     Raises:
-        ValueError on malformed, complex or non-finite inputs and on H proportional to the identity; MemoryError if
+        ValueError on malformed, complex or non-finite inputs, on H proportional to the identity, and if one series
+            would need more than MAX_SERIES_TERMS terms; MemoryError if
             the output alone does not fit in the budget (split the times);
         FloatingPointError if max |sum P - 1| > NORM_TOL or the Chebyshev vectors grow with Gershgorin bounds.
     """
@@ -638,6 +641,14 @@ def _plan(times: np.ndarray, half_width: float, budget: float, out_vectors: int,
     every block - 2 steps), plus the round trip of the output through PCIe if it waits on the host.
     ponytail: equal-count segments, restarted from |0...0>; restarting from the complex state needs two real series.
     """
+    # Every segment's series runs to its last time: the longest is the one ending at t_max. Refuse it here, before the
+    # Bessel table and the matvecs (both proportional to K) are spent; K estimated as below.
+    alpha_max = half_width * float(times[-1])
+    if alpha_max + 11 * np.cbrt(alpha_max) + 2 > MAX_SERIES_TERMS:
+        raise ValueError(
+            f"w t_max = {alpha_max:.3g} (half-width {half_width:.3g} rad/us x t_max {times[-1]:.3g} us) needs about "
+            f"{alpha_max:.3g} Chebyshev terms, above MAX_SERIES_TERMS = {MAX_SERIES_TERMS}: check the couplings "
+            "(atoms too close?) or shorten the evolution; raise rydberg_cheb_fast.MAX_SERIES_TERMS to force")
     T = len(times)
     best = None
     for n_seg in range(1, T + 1):
