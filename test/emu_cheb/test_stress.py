@@ -6,6 +6,7 @@ emu-mps, and cuda against cpu; pasqal-dgx, cluster/run_stress_{gpu,cpu}.sh). EMU
 appends one JSON line to EMU_CHEB_STRESS_OUT (default emu_cheb/notebooks/stress_results/<tier>_<device>.jsonl), shown
 by emu_cheb/notebooks/stress_tests.ipynb. Tables: docs/superpowers/specs/2026-11-02-emu-cheb-stress-tests-design.md.
 One case alone: pytest test/emu_cheb/test_stress.py -k "rydberg-square4-big_omega-long"."""
+import dataclasses
 import json
 import os
 import pathlib
@@ -17,6 +18,7 @@ import pytest
 import torch
 
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
+from emu_cheb.solvers import noisy_cheb, noisy_cheb_fast, noisy_cheb_turbo
 from emu_cheb.solvers import rydberg_cheb_fast as ryd
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # stress_cases, next to this file
@@ -116,4 +118,83 @@ def test_quench_vs_dense(case):
         if case.shape in sc.SYMMETRIC and case.drive != "local":
             occ = ryd.moments(torch.as_tensor(np.abs(psi) ** 2), case.n)[0]
             failures += check("quench_symmetry", case, (occ - occ[:, :1]).abs().max(), 1e-10, bounds=bounds)
+    assert not failures, failures
+
+
+# ---------------------------------------------------------------- light: noisy engines
+
+TRAJ_STATS = dict(trajectories=0, jumps=0, leaks=0, segments=0, matvecs=0, jump_norm_dev=0.0, max_growth=0.0)
+
+
+@light
+@pytest.mark.parametrize("case", sc.noisy_cases("light"), ids=_ids)
+def test_noisy_engines(case):
+    """reference = dense quantum jumps (same random numbers); fast = turbo trajectory by trajectory; turbo's mean =
+    dense Lindblad (z <= 5; 200 trajectories: 400 made the family take ~10 min, 4 of them in one case)."""
+    sd, fr = sc.sequence_data(case), sc.fractions(case)
+    model = noisy_cheb._Model(sd, torch.device("cpu"))
+    out_times = model.output_times(fr)
+    failures, worst, stats = [], 0.0, dict(TRAJ_STATS)
+    try:
+        for seed in range(2):
+            P, _ = model.trajectory(out_times, np.random.default_rng(seed), stats)
+            dense = noisy_cheb._dense_trajectory(model, out_times, np.random.default_rng(seed))
+            worst = max(worst, float(np.abs(P.cpu().numpy() - dense).max()))
+        failures += check("noisy_reference_vs_dense_jumps", case, worst, 1e-8, jumps=stats["jumps"])
+    except Exception as e:
+        # engine errors must reach the results file, not only the test log
+        failures += check("noisy_reference_vs_dense_jumps", case, float("inf"), 1e-8,
+                          exception=f"{type(e).__name__}: {e}"[:300])
+
+    try:
+        a = noisy_cheb_fast.run_sequence_data([sd] * 8, fr, seed=3, device=DEVICE)
+        b = noisy_cheb_turbo.run_sequence_data([sd] * 8, fr, seed=3, device=DEVICE)
+        failures += check("noisy_fast_vs_turbo", case, (a.occupations.cpu() - b.occupations.cpu()).abs().max(), 1e-8,
+                          jumps=b.stats["jumps"])
+    except Exception as e:
+        failures += check("noisy_fast_vs_turbo", case, float("inf"), 1e-8, exception=f"{type(e).__name__}: {e}"[:300])
+
+    n_traj = 200
+    try:
+        t0 = time.perf_counter()
+        res = noisy_cheb_turbo.run_sequence_data([sd] * n_traj, fr, seed=1, device=DEVICE)
+        seconds = time.perf_counter() - t0
+        exact = torch.as_tensor(noisy_cheb._dense_lindblad(model, out_times))
+        occ_exact = exact @ ryd.moments(torch.eye(2 ** case.n, dtype=torch.float64), case.n)[0]
+        occ = res.occupations.cpu()
+        z = ((occ.mean(0) - occ_exact).abs() / (occ.std(0) / n_traj ** 0.5).clamp(min=1e-3)).max()
+        failures += check("noisy_turbo_vs_lindblad", case, z, 5.0, n_traj=n_traj, seconds=seconds,
+                          jumps=res.stats["jumps"])
+    except Exception as e:
+        failures += check("noisy_turbo_vs_lindblad", case, float("inf"), 5.0, n_traj=n_traj,
+                          exception=f"{type(e).__name__}: {e}"[:300])
+    assert not failures, failures
+
+
+@light
+def test_noisy_turbo_mixed_widths():
+    """One turbo batch whose samples' spectral widths spread 100x (one interval per batch): trajectory by trajectory
+    equal to fast, both bounds."""
+    case = sc.make_case("rydberg", "chain", 4, "typical", "typical", "dephasing", durations=sc.PULSER_DURATIONS)
+    base, fr = sc.sequence_data(case), sc.fractions(case)
+    matrix = base.interaction_matrix(0.0)
+    sds = [dataclasses.replace(base, omega=base.omega * s, interaction_matrix=(lambda m: lambda t: m)(matrix * s))
+           for s in np.geomspace(0.1, 10, 8)]
+    failures = []
+    try:
+        a = noisy_cheb_fast.run_sequence_data(sds, fr, seed=4, device=DEVICE)
+    except Exception as e:
+        # no fast reference: every bounds check fails
+        a, err = None, f"{type(e).__name__}: {e}"[:300]
+    for bounds in ("gershgorin", "lanczos"):
+        try:
+            if a is None:
+                raise RuntimeError(f"fast reference failed: {err}")
+            b = noisy_cheb_turbo.run_sequence_data(sds, fr, seed=4, device=DEVICE, bounds=bounds)
+            failures += check("noisy_turbo_mixed_widths", case,
+                              (a.occupations.cpu() - b.occupations.cpu()).abs().max(), 1e-8, bounds=bounds,
+                              batches=b.stats["batches"], lanczos_rejected=b.stats["lanczos_rejected"])
+        except Exception as e:
+            failures += check("noisy_turbo_mixed_widths", case, float("inf"), 1e-8, bounds=bounds,
+                              exception=f"{type(e).__name__}: {e}"[:300])
     assert not failures, failures
