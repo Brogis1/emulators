@@ -229,9 +229,10 @@ def compare_noiseless(case, tol, reference):
                                                    max_bond_dim=2 ** (case.n // 2), optimize_qubit_ordering=False,
                                                    **kw)).run()
         t_ref = time.perf_counter() - t0
-        error = max(float((_stack(cheb, t) - _stack(ref, t)).abs().max()) for t in ("occupation", "correlation_matrix"))
+        errors = [float((_stack(cheb, t) - _stack(ref, t)).abs().max()) for t in ("occupation", "correlation_matrix")]
         energy = _stack(ref, "energy")
-        error = max(error, float((_stack(cheb, "energy") - energy).abs().max()) / max(1.0, float(energy.abs().max())))
+        errors.append(float((_stack(cheb, "energy") - energy).abs().max()) / max(1.0, float(energy.abs().max())))
+        error = np.max(errors)  # not builtin max: max(a, nan) == a would hide a NaN from check
         extras = dict(engine=backend.raw.stats["optimization"], seconds=t_cheb, ref_seconds=t_ref)
     except Exception as e:
         # backend / reference errors must reach the results file, not only the test log
