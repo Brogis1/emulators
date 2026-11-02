@@ -102,7 +102,13 @@ def test_quench_vs_dense(case):
     for bounds in ("gershgorin", "lanczos"):
         stats: dict = {}
         t0 = time.perf_counter()
-        psi = module.evolve(J, omega, delta, times, device=DEVICE, output="state", bounds=bounds, stats=stats)
+        try:
+            psi = module.evolve(J, omega, delta, times, device=DEVICE, output="state", bounds=bounds, stats=stats)
+        except Exception as e:
+            # solver errors (e.g. the norm guard's FloatingPointError) must reach the results file, not only the test log
+            failures += check("quench_vs_dense", case, float("inf"), 1e-10, bounds=bounds,
+                              exception=f"{type(e).__name__}: {e}"[:300])
+            continue
         psi = psi.cpu().numpy()[:, 0]
         failures += check("quench_vs_dense", case, np.abs(psi - reference).max(), 1e-10, bounds=bounds,
                           seconds=time.perf_counter() - t0, matvecs=stats["matvecs"], segments=stats["segments"],
