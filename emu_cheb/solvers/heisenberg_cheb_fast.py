@@ -75,7 +75,7 @@ import numpy as np
 import torch
 
 from . import rydberg_cheb_fast as ryd
-from .rydberg_cheb_fast import GROWTH_TOL, HOST_FRACTION, MEMORY_FRACTION, NORM_TOL, TILE, WARPS, moments, triton
+from .rydberg_cheb_fast import GROWTH_TOL, HOST_FRACTION, MEMORY_FRACTION, TILE, WARPS, moments, norm_tol, triton
 
 __all__ = ["evolve", "evolve_noisy", "evolve_noisy_rydberg", "rydberg_as_heisenberg", "moments"]
 
@@ -148,11 +148,12 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
                       f" output on host {on_host}): several times slower than one series", stacklevel=2)
 
     dtype = torch.float64 if output == "probabilities" else torch.complex128
-    result, matvecs, max_norm2, norm_dev = None, 0, 0.0, 0.0
+    result, matvecs, max_norm2, norm_dev, max_terms = None, 0, 0.0, 0.0, 0
     for j0, j1 in segments:
         # each segment restarts from |0...0> at t = 0 (Bessel arguments w t_j): no state is carried between segments
         acc, n_terms, norm2 = ryd._series(step, n_real, dim, half_width * times[j0:j1], block, device)
         matvecs += n_terms - 1
+        max_terms = max(max_terms, n_terms)
         # Guard of rydberg_cheb_fast: ||T_k|| <= ||T_0|| = 1 when [c - w, c + w] holds the spectrum; NaN (x != x)
         # propagates and fails the test below as well
         max_norm2 = float("nan") if norm2 != norm2 else max(max_norm2, norm2)
@@ -199,8 +200,8 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
                      norm_dev=norm_dev, max_norm2=max_norm2, bounds_used=bounds, segments=len(segments), block=block,
                      output_on_host=on_host, budget_bytes=budget, pairs=ham.pairs,
                      longdouble_eps=float(np.finfo(np.longdouble).eps))
-    if norm_dev > NORM_TOL:
-        raise FloatingPointError(f"max |sum P - 1| = {norm_dev:.1e} > {NORM_TOL}")
+    if norm_dev > norm_tol(max_terms):
+        raise FloatingPointError(f"max |sum P - 1| = {norm_dev:.1e} > {norm_tol(max_terms):.1e}")
     return result
 
 
@@ -292,7 +293,9 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
     rng = np.random.default_rng(seed)
     mean = torch.zeros(T, dim, dtype=torch.float64, device=device)
     occupations = torch.empty(n_traj, T, n, dtype=torch.float64)
+    max_terms = 0  # most matvecs of one trajectory: its states carry the round-off of every series before
     for r in range(n_traj):
+        start_matvecs = counters["matvecs"]
         kicks = _draw_kicks(rng, pauli_rates, n, times[-1])
         counters["kicks"] += len(kicks)
         P = torch.empty(T, dim, dtype=torch.float64, device=device)
@@ -320,6 +323,7 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
             del states
             _apply_pauli(psi, qubit, pauli)  # the jump: P psi is already normalized (P unitary)
             t0 = t_kick
+        max_terms = max(max_terms, counters["matvecs"] - start_matvecs)
         mean += P  # E[|psi_traj><psi_traj|] = rho (module docstring): its diagonal is the mean of |psi|^2
         occupations[r] = moments(P, n)[0].cpu()
         del P
@@ -327,8 +331,8 @@ def evolve_noisy(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: 
     if stats is not None:
         stats.update(counters, lanczos_matvecs=lanczos_matvecs, half_width=ham.half_width, center=ham.center,
                      bounds_used=ham.bounds, block=block, pairs=ham.pairs)
-    if counters["norm_dev"] > NORM_TOL:
-        raise FloatingPointError(f"max |sum P - 1| = {counters['norm_dev']:.1e} > {NORM_TOL}")
+    if counters["norm_dev"] > norm_tol(max_terms):
+        raise FloatingPointError(f"max |sum P - 1| = {counters['norm_dev']:.1e} > {norm_tol(max_terms):.1e}")
     return mean, occupations
 
 

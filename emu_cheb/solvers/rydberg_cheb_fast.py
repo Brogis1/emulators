@@ -102,10 +102,11 @@ dense matrix exponentials and within 8e-14 of rydberg_cheb.evolve (whose own |su
 |c t| ~ 1e3: rounded center, rescaling; raw gaps up to 1e-12 between the two bounds at N = 22, delta < 0, where |c| is
 larger), as in rydberg_cheb, not better in general: against an extended-precision
 reference (N = 12 and 16, FM) this code is at 7e-14 and 4e-14, rydberg_cheb at 5e-14 and 9e-14.
-The run stops if max |sum_x P(x) - 1| exceeds NORM_TOL = 1e-12 (FloatingPointError); measured <= 9e-15.
+The run stops if max |sum_x P(x) - 1| exceeds norm_tol(K) = max(1e-12, eps K) (FloatingPointError); measured
+<= 9e-15 at K ~ 1e3.
 
 Differences from rydberg_cheb.evolve: keyword arguments bounds and memory_bytes; group_size accepted and ignored;
-NORM_TOL = 1e-12 instead of 1e-10 (can raise where rydberg_cheb passes); MemoryError (output too large for the device)
+norm_tol(K) >= 1e-12 instead of 1e-10 (can raise where rydberg_cheb passes); MemoryError (output too large for the device)
 instead of torch.OutOfMemoryError; ValueError on complex, non-finite or malformed inputs and on H proportional to the
 identity; more stats keys, and with bounds="lanczos" or several segments "half_width" and "matvecs" describe the final
 interval and all segments; the result is always contiguous on `device`.
@@ -154,7 +155,7 @@ C6_RYD60 = 865723.02  # rad um^6 / us, Rydberg level 60 (public pulser AnalogDev
 BESSEL_TOL = 1e-16  # Chebyshev series truncated where |J_k(w t_max)| < BESSEL_TOL
 MAX_SERIES_TERMS = 2_000_000  # one series' length cap (w t_max): beyond it the Bessel table (K x 2T float64) and K
 # matvecs make a run of hours that is almost always a mistake (atoms far too close, wrong units); raise it to force.
-NORM_TOL = 1e-12  # the run stops if max |sum_x P(x) - 1| exceeds this
+NORM_TOL = 1e-12  # the run stops if max |sum_x P(x) - 1| exceeds norm_tol(K), at least this
 # Valid interval: ||T_k||^2 <= 1 up to round-off (<= 1e-13), so 1e-9 never fires on round-off alone.
 GROWTH_TOL = 1e-9  # guard: max ||T_k||^2 above 1 + GROWTH_TOL means the interval misses part of the spectrum
 LANCZOS_STEPS, LANCZOS_MARGIN = 60, 0.01  # Lanczos steps; margin added on each side, relative to the Ritz half-width
@@ -196,6 +197,14 @@ if triton is not None:
         tl.store(out_ptr + base + offs, acc)
 
 
+def norm_tol(n_terms: int) -> float:
+    """Norm-check threshold of a K-term series: NORM_TOL, or eps K once that is larger (K > ~4500). Round-off of the
+    float64 recurrence grows with K: with atoms 2.5 um apart and Omega ~ 1e-6 (K = 6.7e4, 2e5) the state is right to
+    1e-12, but the second-order leak out of |0...0> is below eps per term and rounded away (|sum P - 1| = 1.7e-12,
+    2.3e-12); measured <= 0.21 eps K over r = 2.5-6 um, delta = 0.1-10, Omega = 1e-8-1e-3 (n = 3)."""
+    return max(NORM_TOL, float(np.finfo(np.float64).eps) * n_terms)
+
+
 def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequence[float],
            device: str | torch.device = "cuda", group_size: int = 6, stats: dict | None = None,
            output: Literal["probabilities", "state"] | None = "probabilities",
@@ -235,7 +244,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         ValueError on malformed, complex or non-finite inputs, on H proportional to the identity, and if one series
             would need more than MAX_SERIES_TERMS terms; MemoryError if
             the output alone does not fit in the budget (split the times);
-        FloatingPointError if max |sum P - 1| > NORM_TOL or the Chebyshev vectors grow with Gershgorin bounds.
+        FloatingPointError if max |sum P - 1| > norm_tol(K) or the Chebyshev vectors grow with Gershgorin bounds.
     """
     times = np.asarray(times_us, float)
     if not (times.ndim == 1 and times.size and times[0] >= 0 and np.all(np.diff(times) >= 0)):
@@ -315,12 +324,13 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
                       "memory or split the output times", stacklevel=2)
 
     dtype = torch.float64 if output == "probabilities" else torch.complex128
-    result, matvecs, max_norm2, norm_dev = None, 0, 0.0, 0.0
+    result, matvecs, max_norm2, norm_dev, max_terms = None, 0, 0.0, 0.0, 0
     for j0, j1 in segments:
         # Each segment is its own series from |0...0> at t = 0, with Bessel arguments alpha_j = w t_j.
         acc, n_terms, norm2 = _series(step, n_real, dim, half_width * times[j0:j1], block, device)
         # T_1 ... T_{K-1}: K - 1 applications of H~ (T_0 is the initial state).
         matvecs += n_terms - 1
+        max_terms = max(max_terms, n_terms)
         if norm2 != norm2:  # NaN counts as growth
             max_norm2 = float("nan")
         else:
@@ -340,7 +350,7 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
             # |e^{-i c t} z|^2 = |z|^2: probabilities do not need the global phase.
             p = z[:, j, 0].square().addcmul_(z[:, j, 1], z[:, j, 1])  # |psi|^2 as rydberg_cheb: re^2 + im^2
             # Unitarity check per realization: the exact psi(t) has norm 1, so |sum_x P(x) - 1| measures the accumulated
-            # error of the series (truncation and round-off); NaN is mapped to inf so that the NORM_TOL test fails.
+            # error of the series (truncation and round-off); NaN is mapped to inf so that the norm test fails.
             dev = float((p.view(n_real, dim).sum(1) - 1).abs().max())
             norm_dev = max(norm_dev, dev if dev == dev else float("inf"))
             if output is not None:
@@ -373,8 +383,8 @@ def evolve(J: np.ndarray, omega: np.ndarray, delta: np.ndarray, times_us: Sequen
         stats.update(matvecs=matvecs, lanczos_matvecs=lanczos_matvecs, half_width=half_width, center=center,
                      norm_dev=norm_dev, max_norm2=max_norm2, bounds_used=bounds, segments=len(segments), block=block,
                      output_on_host=on_host, budget_bytes=budget, longdouble_eps=float(np.finfo(np.longdouble).eps))
-    if norm_dev > NORM_TOL:
-        raise FloatingPointError(f"max |sum P - 1| = {norm_dev:.1e} > {NORM_TOL}")
+    if norm_dev > norm_tol(max_terms):
+        raise FloatingPointError(f"max |sum P - 1| = {norm_dev:.1e} > {norm_tol(max_terms):.1e}")
     return result
 
 

@@ -70,7 +70,7 @@ import torch
 
 from . import heisenberg_cheb_fast as hcf
 from . import rydberg_cheb_fast as ryd
-from .rydberg_cheb_fast import GROWTH_TOL, NORM_TOL, TILE, WARPS, triton
+from .rydberg_cheb_fast import GROWTH_TOL, TILE, WARPS, norm_tol, triton
 
 __all__ = ["fid_basis", "fid_typical"]
 
@@ -367,8 +367,8 @@ def _pair_values(ham, step, starts: list[torch.Tensor], coil: tuple[torch.Tensor
             re[s], im[s] = p[..., -1].real.contiguous(), p[..., -1].imag.contiguous()
             # unitarity check over the whole chunk (truncation, round-off), the analogue of evolve's |sum P - 1|
             dev = float((re[s].square().sum(-1) + im[s].square().sum(-1) - norms[s]).abs().max())
-            if not dev <= NORM_TOL:
-                raise FloatingPointError(f"norm changed by {dev:.1e} > {NORM_TOL} over a chunk")
+            if not dev <= norm_tol(n_terms):
+                raise FloatingPointError(f"norm changed by {dev:.1e} > {norm_tol(n_terms):.1e} over a chunk")
         del psi, a, b
         t_prev = ts[-1]
     return out, matvecs
