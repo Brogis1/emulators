@@ -20,11 +20,11 @@ import pytest
 import torch
 from scipy.special import jv
 
-from emu_cheb import ChebBackend, ChebConfig
+from emu_cheb import BitStrings, ChebBackend, ChebConfig, StateResult
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
 from emu_cheb.solvers import noisy_cheb, noisy_cheb_fast, noisy_cheb_turbo
 from emu_cheb.solvers import rydberg_cheb_fast as ryd
-from emu_sv import SVBackend, SVConfig
+from emu_sv import Solver, SVBackend, SVConfig
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # stress_cases, next to this file
 
@@ -291,4 +291,143 @@ def compare_noiseless(case, tol, reference):
 @pytest.mark.parametrize("case", sc.backend_cases("light") + sc.random_cases("light", "backend", DRAWS, SEED), ids=_ids)
 def test_backend_vs_emu_sv(case):
     failures = compare_noiseless(case, 1e-8, "emu-sv")
+    assert not failures, failures
+
+
+# ---------------------------------------------------------------- heavy (pasqal-dgx)
+
+MPS_DRIVES = ("typical", "shaped")
+
+
+def _mps_ok(case):
+    """emu-mps reference: N >= 10, no Heisenberg option and no StateVector initial state there, two drives (cost)."""
+    return case.n >= 10 and case.model != "xyz" and case.initial == "ground" and case.drive in MPS_DRIVES + ("random",)
+
+
+@heavy
+@pytest.mark.parametrize("case", sc.backend_cases("heavy") + sc.random_cases("heavy", "backend", DRAWS, SEED), ids=_ids)
+def test_backend_heavy(case):
+    failures = compare_noiseless(case, 1e-7, "emu-sv")
+    if _mps_ok(case):
+        failures += compare_noiseless(case, 1e-6, "emu-mps")
+    assert not failures, failures
+
+
+def compare_noisy(case, reference, n_traj=2000, n_ref=200):
+    """Trajectory mean of <n_i>(t) against emu-sv Lindblad (sampled noise: n_ref samples) or emu-mps (n_ref
+    trajectories): |difference| <= 5 s sqrt(1/n_traj + 1/n_ref), s the largest per-trajectory spread (floor 0.05).
+    spam_extreme: bitstring frequencies against readout(diag rho) too."""
+    if case.noise == "fresnel" and not os.path.exists(sc.FRESNEL_SPECS):
+        pytest.skip("FRESNEL_SPECS missing")
+    name = f"noisy_backend_vs_{reference}"
+    spam = case.noise == "spam_extreme"
+    shots = 20
+    failures = []
+    try:
+        seq, extra = sc.pulser_sequence(case)
+        noise = sc.noise_model(case)
+        kw = dict(gpu=DEVICE == "cuda", log_level=logging.WARN, **extra)
+        cheb_obs = sc.observables(case, diagonal_only=True) + ([BitStrings(evaluation_times=[1.0], num_shots=shots)]
+                                                               if spam else [])
+        t0 = time.perf_counter()
+        backend = ChebBackend(seq, config=ChebConfig(observables=cheb_obs, noise_model=noise, n_trajectories=n_traj,
+                                                     seed=1, **kw))
+        cheb = backend.run()
+        seconds = time.perf_counter() - t0
+        if reference == "emu-sv":
+            n_ref = n_ref if case.noise in sc.STOCHASTIC else float("inf")  # pure Lindblad: exact
+            ref_obs = sc.observables(case, diagonal_only=True) + ([StateResult(evaluation_times=[1.0])] if spam else [])
+            ref = SVBackend(seq, config=SVConfig(observables=ref_obs, noise_model=noise, solver=Solver.LINDBLAD,
+                                                 n_trajectories=1 if n_ref == float("inf") else n_ref, **kw)).run()
+        else:
+            from emu_mps import MPSBackend, MPSConfig
+            ref = MPSBackend(seq, config=MPSConfig(observables=sc.observables(case, diagonal_only=True),
+                                                   noise_model=noise, n_trajectories=n_ref, precision=1e-10,
+                                                   optimize_qubit_ordering=False, **kw)).run()
+        spread = max(float(backend.raw.occupations.cpu().std(0).max()), 0.05)
+        bound = 5 * spread * (1 / n_traj + 1 / n_ref) ** 0.5
+        error = (_stack(cheb, "occupation") - _stack(ref, "occupation")).abs().max()
+        extras = dict(n_traj=n_traj, n_ref=n_ref, seconds=seconds, engine=backend.raw.stats["optimization"])
+    except Exception as e:
+        msg = f"{type(e).__name__}: {e}"[:300]
+        failures = check(name, case, float("inf"), 0.0, exception=msg)
+        if spam:
+            failures += check("noisy_backend_bitstrings", case, float("inf"), 0.0, exception=msg)
+        return failures
+    failures = check(name, case, error, bound, **extras)
+    if spam:
+        tol = 5 * 0.5 / n_traj ** 0.5 + 5 * 0.5 / (n_traj * shots) ** 0.5
+        try:
+            rho = ref.state[-1].data.cpu()
+            exact = noisy_cheb.readout(rho.diagonal().real.double(), 0.3, 0.2)
+            counts = cheb.final_bitstrings
+            freq = torch.tensor([counts.get(format(x, f"0{case.n}b"), 0) for x in range(2 ** case.n)],
+                                dtype=torch.float64) / (n_traj * shots)
+            error = (freq - exact).abs().max()
+        except Exception as e:
+            return failures + check("noisy_backend_bitstrings", case, float("inf"), tol,
+                                    exception=f"{type(e).__name__}: {e}"[:300])
+        failures += check("noisy_backend_bitstrings", case, error, tol)
+    return failures
+
+
+@heavy
+@pytest.mark.parametrize("case", sc.noisy_backend_cases(), ids=_ids)
+def test_noisy_backend_vs_emu_sv(case):
+    failures = compare_noisy(case, "emu-sv")
+    assert not failures, failures
+
+
+@heavy
+@pytest.mark.parametrize("noise", ["dephasing", "relaxation"])
+def test_noisy_backend_vs_emu_mps(noise):
+    case = sc.make_case("rydberg", "chain", 10, "typical", "typical", noise, durations=sc.PULSER_DURATIONS)
+    failures = compare_noisy(case, "emu-mps")
+    assert not failures, failures
+
+
+cuda_only = pytest.mark.skipif(DEVICE != "cuda", reason="needs EMU_CHEB_DEVICE=cuda")
+
+
+@heavy
+@cuda_only
+@pytest.mark.parametrize("case", sc.quench_cases("heavy"), ids=_ids)
+def test_quench_cuda_vs_cpu(case):
+    """Triton kernels and the GPU planner against the CPU (torch) path: same amplitudes."""
+    module, J, omega, delta, times = sc.quench_inputs(case)
+    failures = []
+    for bounds in ("gershgorin", "lanczos"):
+        try:
+            t0 = time.perf_counter()
+            a = module.evolve(J, omega, delta, times, device="cpu", output="state", bounds=bounds)
+            t_cpu, t0 = time.perf_counter() - t0, time.perf_counter()
+            stats: dict = {}
+            b = module.evolve(J, omega, delta, times, device="cuda", output="state", bounds=bounds, stats=stats).cpu()
+            error, seconds = (a - b).abs().max(), time.perf_counter() - t0
+            extras = dict(bounds=bounds, cpu_seconds=t_cpu, seconds=seconds, matvecs=stats["matvecs"],
+                          half_width=stats["half_width"])
+        except Exception as e:
+            failures += check("quench_cuda_vs_cpu", case, float("inf"), 1e-10, bounds=bounds,
+                              exception=f"{type(e).__name__}: {e}"[:300])
+            continue
+        failures += check("quench_cuda_vs_cpu", case, error, 1e-10, **extras)
+    assert not failures, failures
+
+
+@heavy
+@cuda_only
+@pytest.mark.parametrize("case", sc.noisy_cases("heavy"), ids=_ids)
+def test_noisy_cuda_vs_cpu(case):
+    sd, fr = sc.sequence_data(case), sc.fractions(case)
+    failures = []
+    for name, engine in (("fast", noisy_cheb_fast), ("turbo", noisy_cheb_turbo)):
+        try:
+            a = engine.run_sequence_data([sd] * 16, fr, seed=2, device="cpu")
+            b = engine.run_sequence_data([sd] * 16, fr, seed=2, device="cuda")
+            error = (a.occupations.cpu() - b.occupations.cpu()).abs().max()
+        except Exception as e:
+            failures += check(f"noisy_{name}_cuda_vs_cpu", case, float("inf"), 1e-8,
+                              exception=f"{type(e).__name__}: {e}"[:300])
+            continue
+        failures += check(f"noisy_{name}_cuda_vs_cpu", case, error, 1e-8)
     assert not failures, failures
