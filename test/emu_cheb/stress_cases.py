@@ -206,13 +206,14 @@ def backend_cases(tier) -> list[Case]:
 
 
 def noisy_backend_cases() -> list[Case]:
-    """ChebBackend noisy (heavy tier), N <= 9 (emu-sv Lindblad): every noise on rydberg, the Lindblad channels on xy."""
+    """ChebBackend noisy (heavy tier), N <= 9 (emu-sv Lindblad): every noise on rydberg; dephasing and depolarizing on
+    xy (emu-sv's XY mode refuses relaxation: NotImplementedError)."""
     out = []
     for i, ((shape, n), noise) in enumerate(itertools.product(
             (("tetrahedron", 4), ("ring", 7), ("cube", 8), ("square", 9)), [k for k in NOISE if k != "none"])):
         drive = ("typical", "shaped")[i % 2]
         out.append(make_case("rydberg", shape, n, drive, "typical", noise, durations=PULSER_DURATIONS))
-        if noise in ("dephasing", "depolarizing", "relaxation"):
+        if noise in ("dephasing", "depolarizing"):
             out.append(make_case("xy", shape, n, drive, "typical", noise, durations=PULSER_DURATIONS))
     return out
 
