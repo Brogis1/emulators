@@ -938,8 +938,11 @@ def large_quench_checks(case):
     knobs = {  # name: (run kwargs, reached(default stats, moved stats))
         "BESSEL_TOL 1e-16 -> 1e-18": (dict(knob=(ryd, "BESSEL_TOL", 1e-18)),
                                       lambda d, m: m["matvecs"] > d["matvecs"]),
+        # proof by the Lanczos run itself, not by a wider interval: Lanczos may be clipped to Gershgorin's (same
+        # half-width, e.g. rydberg-random3d14), where the knob rightly changes nothing
         "bounds lanczos -> gershgorin": (dict(bounds="gershgorin"), lambda d, m: d["bounds_used"] == "lanczos"
-                                         and m["half_width"] > d["half_width"]),
+                                         and d["lanczos_matvecs"] > 0 and m["bounds_used"] == "gershgorin"
+                                         and m["lanczos_matvecs"] == 0),
         "memory_bytes default -> small": (dict(memory_bytes=small, output=LARGE_OUTPUT),
                                           lambda d, m: d["segments"] == 1 and not d["output_on_host"] and m["segments"] > 1
                                           and (m["output_on_host"] or DEVICE != "cuda")),
