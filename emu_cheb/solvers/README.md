@@ -19,6 +19,7 @@ Their tests, validation and cluster tools, notebooks and experiments follow the 
 emu_cheb/
 ├── README.md                      emu_cheb: ChebBackend / ChebConfig (the familiar API)
 ├── __init__.py  config.py  backend.py  observables.py
+├── notebooks/                     stress_tests.ipynb + stress_results/*.jsonl (stress-suite results)
 └── solvers/
     ├── README.md                  this file: the engines, algorithms, validation, timings
     ├── rydberg_cheb_fast.py       noiseless Rydberg quench solver (Mathieu Garrigues)
@@ -30,6 +31,7 @@ emu_cheb/
 ci/emu_cheb/pyproject.toml         packaging (symlinks, as ci/emu_sv)
 test/emu_cheb/
 ├── test_backend.py  test_engine_hook.py  test_fid.py  test_self_checks.py     pytest
+├── test_stress.py  stress_cases.py                stress suite: light (local) and heavy (cluster) tiers
 ├── validation/                    noisy_vs_emu_mps.py harness, FRESNEL job array and comparison
 └── cluster/                       pasqal-dgx: Slurm templates, persistent GPU test runner, GPU checks
 examples/emu_cheb/
@@ -48,6 +50,8 @@ examples/emu_cheb/
 | `solvers/noisy_cheb_turbo.py` | Same trajectories, plus: per-row Hamiltonians (shot-to-shot samples batched), Lanczos bounds, batched jumps, Newton jump location and a single-launch series kernel for small registers on GPU. |
 | `test/emu_cheb/validation/noisy_vs_emu_mps.py` | Harness: `python test/emu_cheb/validation/noisy_vs_emu_mps.py [CASE ...] --engine reference\|fast\|turbo` (needs emu-mps). |
 | `test/emu_cheb/validation/fresnel_mps_task.py`, `fresnel_compare.py` | 2000-trajectory emu-mps job array for FRESNEL's model; three-way comparison emu-mps / ours / exact Lindblad. |
+| `test/emu_cheb/test_stress.py`, `stress_cases.py` | Stress suite ([Stress tests](#stress-tests)): 1D/2D/3D registers, drives, durations and noise regimes against dense `expm`, dense Lindblad, emu-sv and emu-mps; results to `emu_cheb/notebooks/stress_results/`. |
+| `emu_cheb/notebooks/stress_tests.ipynb` | Stress-suite results: coverage, register gallery, errors against tolerance, z-scores, series lengths, findings. |
 | `test/emu_cheb/cluster/run_*.sh` | Slurm templates (adapt the `/work/isokolov/heisenberg_cheb` paths): harness, GPU checks, memory check, FRESNEL array, full notebook. |
 | `test/emu_cheb/cluster/runner.py` | Persistent GPU test runner (see [Fast iteration on the cluster](#fast-iteration-on-the-cluster)). |
 | `test/emu_cheb/cluster/gpu_turbo_check.py` | turbo vs fast trajectory by trajectory on GPU (small n), then timings. |
@@ -147,9 +151,12 @@ Step by step, with derivations and references: [../ALGORITHMS.md](../ALGORITHMS.
   $G = \frac12\sum L^\dagger L$, and jumps when $\|\psi\|^2$ reaches a random threshold. $H_{\rm eff}$ is not
   Hermitian, but the same series converges: its numerical range lies in an ellipse around $[-1,1]$, the series is cut
   where $|J_k|\rho^k$ is negligible, and every series is checked against $\|T_k\psi\| \le (1+\sqrt2)\rho^k\|\psi\|$
-  (a violation stops the run instead of returning wrong numbers). Pauli noise keeps $\rho = 1$.
-* **Jump times** to ~1e-15: interpolation of the norm between probe times (reference, fast, turbo at large n) or Newton
-  iteration with the exact derivative $dN/dt = -2\langle G\rangle$ (turbo, small registers on GPU).
+  (a violation stops the run instead of returning wrong numbers). Pauli noise keeps $\rho = 1$. The terms of a
+  non-Hermitian series grow like $\rho^{w\Delta}$ before they cancel, so every engine ends a segment where
+  $\rho^{w\Delta} = 10^4$ (round-off $\lesssim 5\times10^{-12}$), and a series whose output norm exceeds its input's
+  raises.
+* **Jump times** to ~1e-15: interpolation of the norm between $m+1$ probe times, $m = 16 + \lceil x + 5x^{1/3}\rceil$
+  with $x = w\Delta$ (Bessel-tail margin; reference, fast, turbo at large n), or Newton iteration with the exact derivative $dN/dt = -2\langle G\rangle$ (turbo, small registers on GPU).
 * **Leakage**: the leaked atom is dark (nothing drives, couples to or leaves $|x\rangle$), so the trajectory continues
   without it. **Bad atoms** are removed, as in emu-mps. **Readout errors** are applied exactly to the probabilities.
 * **Speed**: fused Triton step kernels (one launch per Chebyshev term), trajectories batched as rows of one block,
@@ -230,6 +237,31 @@ All of it rerun with each engine (`noisy_cheb`, `noisy_cheb_fast`, `noisy_cheb_t
   20–21 GiB (fast / turbo, n = 24, 8 trajectories), 34 GiB (`heisenberg_cheb_fast.evolve`, n = 26); no growth across
   repeated runs.
 
+### Stress tests
+
+`test/emu_cheb/test_stress.py` runs the solvers and `ChebBackend` over a grid of cases plus seeded random draws
+(`stress_cases.py`: chains, rings, squares, triangular and isolated clusters, close-packed atoms at 2.5 µm,
+tetrahedron, bipyramid, stacked lines, cube, random 2D/3D registers; Rydberg, XY and XYZ couplings; zero, tiny and
+large Ω and δ, local, phased, shaped and piecewise drives; durations from 0 to 6 µs; every noise channel, extreme
+rates, SPAM and FRESNEL's model). Two tiers, chosen by `EMU_CHEB_STRESS`:
+
+* **light** (n ≤ 5, CPU, ~13 min, 980 cases): quench solvers against dense `expm` (1e-10, both bounds) and register
+  symmetry; noisy engines against dense jumps with the same random numbers (1e-8), fast = turbo (1e-8), turbo's mean
+  against dense Lindblad (z ≤ 5), turbo's `jump_norm_dev` ≤ 1e-13; `ChebBackend` against emu-sv (1e-8).
+* **heavy** (n up to 16, pasqal-dgx): `ChebBackend` against emu-sv (1e-7) and emu-mps (1e-6), noisy `ChebBackend`
+  against emu-sv's Lindblad solver and emu-mps (5 standard errors, bitstrings under extreme SPAM), CUDA against CPU
+  for the quench solvers (1e-10) and the noisy engines (1e-8).
+
+Every check appends one JSON row (error, tolerance, timings, solver stats; solver exceptions as failed rows) to
+`emu_cheb/notebooks/stress_results/<tier>_<device>.jsonl`; `emu_cheb/notebooks/stress_tests.ipynb` shows them.
+Three always-on tests lock the fixes the suite led to: the norm check scaled with the series length, the probe
+count, and the relaxation segment cap with its guard.
+
+Errors the quench solvers' `evolve` raises besides malformed input: `ValueError` if one series would need more than
+`MAX_SERIES_TERMS` = 2e6 terms (atoms far too close or wrong units: a 0.5 µm pair at 40 µs needs ~1e9 terms);
+`FloatingPointError` if $\max|\sum P - 1|$ exceeds $\max(10^{-12}, \epsilon K)$ for a $K$-term series
+(`norm_tol`; float64 round-off grows like $K$), or if the Chebyshev vectors grow with Gershgorin bounds.
+
 Statistical tests take the per-trajectory spread from a large separate sample: early in a trajectory,
 population-changing jumps are rare events and a small sample's own spread underestimates the error.
 
@@ -237,6 +269,10 @@ How to rerun: `pytest test/emu_cheb` (the backend, the `on_state` hooks; ~15 s, 
 (`python -m emu_cheb.solvers.<engine>`, or `EMU_CHEB_SELF_CHECKS=1 pytest test/emu_cheb`; minutes, CPU);
 `python test/emu_cheb/validation/noisy_vs_emu_mps.py --engine turbo` (emu-mps results of cases without shot-to-shot
 noise are cached in `EMU_MPS_CACHE`); the notebooks; the GPU checks through `test/emu_cheb/cluster/run_*.sh`.
+Stress suite: `EMU_CHEB_STRESS=light pytest test/emu_cheb/test_stress.py` (one case: `-k "<case id>"`;
+`EMU_CHEB_STRESS_DRAWS`, `EMU_CHEB_STRESS_SEED`, `EMU_CHEB_STRESS_OUT` change the random draws and the results file);
+on pasqal-dgx `sbatch test/emu_cheb/cluster/run_stress_gpu.sh` / `run_stress_cpu.sh` (heavy; `TIER=light` for the
+light tier, `K="<expr>"` for one family).
 
 ## Performance (measured, one A100-40GB unless noted)
 
