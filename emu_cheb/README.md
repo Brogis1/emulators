@@ -228,8 +228,10 @@ emu-base's `PulserData` exactly as for emu-mps; `n_trajectories` samples, one tr
 interaction_cutoff=0.0, log_level=logging.INFO, log_file=None, **pulser_options)`:
 `gpu=None` uses CUDA when available; `single=True` runs fast / turbo in complex64 (~1.8× faster from n ≈ 20, round-off
 ~1e-6); `bounds="gershgorin"` replaces the guarded Lanczos spectral bounds by rigorous ones; `seed` drives the
-trajectories' random numbers (noise samples come from pulser's RNG). GPU memory: the engines use at most 40 % of the
-free memory and size their batches to it. Algorithms, validation and timings: [`solvers/README.md`](solvers/README.md).
+trajectories' random numbers (noise samples come from pulser's RNG). GPU memory: the engines size their batches to
+40 % of the free memory; a noisy trajectory that does not fit there alone may take up to 90 %, and one that does not
+fit even then stops with a `MemoryError` before any work (noisy fast / turbo: ~103 x 2^n x 16 B per trajectory, n = 25
+needs `single=True` on a 40 GB GPU). Algorithms, validation and timings: [`solvers/README.md`](solvers/README.md).
 
 ## Examples
 
@@ -250,7 +252,8 @@ EMU_CHEB_SELF_CHECKS=1 pytest test/emu_cheb -q            # + the engines' own s
 `test/emu_cheb/test_backend.py`: noiseless Rydberg against emu-sv (occupations, correlations, energy, variance, ⟨X⟩, fidelity,
 final state; turbo and quench paths), Heisenberg stacks against dense evolution, noisy runs against emu-sv's exact
 Lindblad solver (occupations, bitstrings with readout errors, ⟨X⟩), the engines against each other, the auto rule,
-errors. `test_engine_hook.py`: the engines' `on_state` hooks (noisy engines and quench solvers). `test_self_checks.py`:
+errors. `test_engine_hook.py`: the engines' `on_state` hooks (noisy engines and quench solvers). `test_noisy_memory.py`:
+the noisy engines' peak memory against their planner, and the up-front `MemoryError`. `test_self_checks.py`:
 the engines' self-checks (opt-in). Validation against emu-mps and GPU checks: `test/emu_cheb/validation/`,
 `test/emu_cheb/cluster/` ([solvers/README.md](solvers/README.md)).
 

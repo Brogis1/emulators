@@ -67,9 +67,12 @@ Chebyshev series [3, 4] are derived in noisy_cheb's docstring, batching and segm
 * Single-launch series (_series_kernel) [10]: for 32 <= 2^n <= SMALL_DIM on GPU, one Triton program (thread block)
   per row runs the whole recurrence T_k = 2 H~ T_{k-1} - T_{k-2} and the sums sum_k c_k(t_m) T_k psi for up to MP
   output times, instead of one kernel launch per term (launch overhead dominates at small 2^n).
-* Memory (run_sequence_data). Rows per batch = memory_bytes / (per_row 2^n bytes per amplitude), per_row =
-  fast.ROW_VECTORS (104 = ring 32 + probe accumulators 64 + temporaries 8) + 3 when H~ is per row. Caches of H~ and
-  of its terms are bounded separately (noisy_cheb._cache_entries: CACHE_BYTES each, at least 2 entries).
+* Memory (run_sequence_data, _plan_bytes). Rows per batch = (budget - fixed) / per_row: per_row = fast.ROW_VECTORS
+  (103 vectors of 2^n: probe block 65 + ring 32 + temporaries and states, derived beside it) plus, when H~ is per
+  row, the row's share of the H~ caches (48 bytes per amplitude and entry); fixed = the P accumulators and the
+  shared caches (noisy_cheb._cache_entries: CACHE_BYTES each, at least 2 entries; fast._cache_bound). Budget:
+  memory_bytes, or GPU_FRACTION of the free GPU memory, a lone row up to 90 % of it; MemoryError up front if even
+  that does not fit (fast._rows).
 
 Which path is taken:
     propagation      _series_kernel if small_kernel, CUDA, Triton, 32 <= 2^n <= SMALL_DIM and (outputs padded to a power
@@ -154,14 +157,7 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     seeds = np.random.SeedSequence(seed).spawn(len(sds))
     stats = dict(trajectories=0, jumps=0, leaks=0, segments=0, matvecs=0, row_matvecs=0, jump_norm_dev=0.0,
                  max_growth=0.0, batches=0, lanczos_matvecs=0, lanczos_rejected=0, small_kernel_calls=0)
-    if memory_bytes is None:
-        if device.type == "cuda":
-            # return the caching allocator's free blocks first (as rydberg_cheb_fast): mem_get_info does not count
-            # them, and a run following another one would otherwise get smaller batches (found: turbo 2x slower)
-            torch.cuda.empty_cache()
-            memory_bytes = 0.4 * torch.cuda.mem_get_info(device)[0]  # headroom for allocator fragmentation
-        else:
-            memory_bytes = 2e9
+    budget = fast._budget(device, memory_bytes)  # memory_bytes: as noisy_cheb_fast.run_sequence_data
     # one _Model per distinct sample: with Lindblad-only noise PulserData hands every trajectory the same drive tensors
     # (same ids), so all rows share one _Model and H~ (shared-H kernel); shot-to-shot noise gives one _Model per sample
     models, cache = [], {}
@@ -175,20 +171,16 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     groups: dict = {}
     for i, m in enumerate(models):
         groups.setdefault(_batch_key(m), []).append(i)
+    # memory planner (_plan_bytes): rows of noisy_cheb_fast.ROW_VECTORS vectors (+ the row's H~ when it differs
+    # between rows) beside the fixed part (P accumulators, H~ caches); every group planned before anything is
+    # allocated, so that a MemoryError (not one row fits) comes up front
+    plan = [fast._rows(*_plan_bytes([models[i] for i in idxs], T, single), budget, int(models[idxs[0]].good.sum()),
+                       max_batch) for idxs in groups.values()]
     out = dict(P=torch.zeros(T, 2 ** n_total, dtype=torch.float64, device=device),
                corr=torch.zeros(T, n_total, n_total, dtype=torch.float64, device=device),
                occ=torch.zeros(len(sds), T, n_total, dtype=torch.float64),
                leaked=torch.zeros(len(sds), T, n_total, dtype=torch.bool))
-    # memory planner: a row costs per_row complex vectors of 2^n amplitudes at the peak: noisy_cheb_fast's ROW_VECTORS
-    # (ring BLOCK = 32, probe accumulators PROBES_MAX = 64, 8 temporaries) and, when H~ differs between rows, about 3
-    # more (the row's complex diagonal of H~, its copy gathered for a subset of rows, the float64 Hermitian diagonals).
-    # The H~ / term caches are bounded on their own (noisy_cheb._cache_entries), outside this budget.
-    for idxs in groups.values():
-        dim = 2 ** int(models[idxs[0]].good.sum())
-        per_row = fast.ROW_VECTORS + (0 if all(models[i] is models[idxs[0]] for i in idxs) else 3)  # + row H
-        r_max = max(1, int(memory_bytes / (per_row * dim * (8 if single else 16))))
-        if max_batch:
-            r_max = min(r_max, max_batch)
+    for idxs, r_max in zip(groups.values(), plan):
         for c0 in range(0, len(idxs), r_max):
             chunk = idxs[c0:c0 + r_max]
             batch = _TurboBatchV if vectorized else _TurboBatch
@@ -204,6 +196,25 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     stats["trajectories"] = len(sds)
     return ref.NoisyResults(times_ns=times_ns, probabilities=(out["P"] / len(sds)).cpu(), occupations=out["occ"],
                             correlations=(out["corr"] / len(sds)).cpu(), leaked=out["leaked"], stats=stats)
+
+
+def _plan_bytes(models, n_times: int, single: bool) -> tuple[float, float]:
+    """(bytes per row, fixed bytes) of a batch of these samples (one _batch_key group): noisy_cheb_fast._plan_bytes
+    with turbo's caches. Per row: fast.ROW_VECTORS vectors of 2^n. H~ caches (fast._cache_bound entries each): _hams
+    32 bytes per amplitude and row of H~ (complex diagonal and the copy _step gathers), _terms and _inter_rows 8 each
+    (float64 diagonals), one row for all if H~ is shared, else per row; _bits' index (8 bytes per amplitude) and
+    occupation matrix (8 n, n <= 16). Fixed: the P accumulators (run_sequence_data's and the batch's)."""
+    model = models[0]
+    n = int(model.good.sum())
+    dim = 2 ** n
+    shared = all(m is model for m in models)
+    rows_h = 1 if shared else len(models)  # rows of H~ in a cache entry: at most the whole group
+    entries, spill = fast._cache_bound(model, [b * rows_h * dim for b in (32, 8, 8)])
+    h_bytes = entries * (32 + 8 + 8) * dim
+    per_row = fast.ROW_VECTORS * dim * (8 if single else 16) + (0 if shared else h_bytes)
+    fixed = (2 * n_times * 2 ** model.n_total * 8 + (h_bytes if shared else 0) + spill
+             + (8 + (8 * n if n <= 16 else 0)) * dim)
+    return per_row, fixed
 
 
 def _batch_key(model) -> tuple:
@@ -331,23 +342,7 @@ class _TurboBatch(fast._Batch):
         otherwise a loop over the atoms."""
         cache = self.__dict__.setdefault("_bits_cache", {})
         if n not in cache:
-            index = torch.arange(2 ** n, device=self.device)
-            dense = (torch.stack([ref._occupation(index, n, i) for i in range(n)]) if 0 < n <= 16 else None)
-
-            class Bits:
-                def row(self_, i):
-                    return dense[i] if dense is not None else ref._occupation(index, n, i)
-
-                def weighted(self_, c):  # (R', n) -> (R', 2^n)
-                    if n == 0:
-                        return torch.zeros(c.shape[0], 1, dtype=torch.float64, device=c.device)
-                    if dense is not None:
-                        return c @ dense
-                    out = torch.zeros(c.shape[0], 2 ** n, dtype=torch.float64, device=c.device)
-                    for i in range(n):
-                        out += c[:, i:i + 1] * ref._occupation(index, n, i)
-                    return out
-            cache[n] = Bits()
+            cache[n] = _Bits(n, self.device)
         return cache[n]
 
     def _common_bounds(self, active):
@@ -507,6 +502,7 @@ class _TurboBatch(fast._Batch):
                                              self.stats).to(self.dtype)
                 self.thresholds[row] = self.rngs[row].random()
                 self._add(pending, tuple(act), [row], new[None], t_rows[idx[k]] + 1000 * tau[k])
+            del psi_tau, new  # applied: kept, they would sit beside the next pass's probe block
         return {a: (rows, torch.cat(states)) for a, (rows, states) in done.items()}
 
     def _locate_rows(self, h, jrows, psi, window_us, thresholds):
@@ -522,7 +518,9 @@ class _TurboBatch(fast._Batch):
             m = min(ref.PROBES_MAX, ref._probe_count(h.w * window[todo].max()))
             nodes = window[todo, None] * (1 - np.cos(np.pi * np.arange(m + 1) / m)) / 2
             states = self._propagate_rows(h, [jrows[a] for a in todo], start, nodes)
-            norms = states.abs().square().sum(2).double().cpu().numpy()
+            # one probe at a time: |psi|^2 of the whole (rows, m + 1, 2^n) block would be a second block beside it
+            # (CPU: abs and square, 2 x 1/2 vector per probe; more on CUDA); each row's sum is the same reduction
+            norms = torch.stack([states[:, j].abs().square().sum(1) for j in range(m + 1)], 1).double().cpu().numpy()
             refine, new_start = [], []
             for a, row in enumerate(todo):
                 below = np.nonzero(norms[a] <= thresholds[row])[0]
@@ -539,8 +537,10 @@ class _TurboBatch(fast._Batch):
                     offset[row] += nodes[a, k - 1]
                     window[row] = nodes[a, k] - nodes[a, k - 1]
             todo = np.array(refine, int)
+            # stack copies the bracket states; the views in new_start would otherwise keep this pass's whole
+            # probe block alive through the next pass (as bracket_start's clone above)
             start = torch.stack(new_start) if new_start else None
-            del states
+            del states, new_start
         psi_tau = self._propagate_rows(h, jrows, torch.stack(bracket_start), (tau - left)[:, None])[:, 0]
         dev = np.abs(psi_tau.abs().square().sum(1).double().cpu().numpy() - thresholds).max()
         self.stats["jump_norm_dev"] = max(self.stats["jump_norm_dev"], float(dev))
@@ -721,6 +721,8 @@ class _TurboBatchV(_TurboBatch):
             for new_active, (sub, states) in self._jump_batch(psi_tau, active, jrows).items():
                 for k, state in zip(sub, states):
                     self._add(pending, new_active, [jrows[k]], state[None], t_rows[idx[k]] + 1000 * tau[k])
+            # applied: kept (the loop's names too), they would sit beside the next pass's probe block
+            del psi_tau, states, state
         return {a: (rows, torch.cat(states)) for a, (rows, states) in done.items()}
 
     def _locate_newton(self, h, jrows, psi0, window_us, thresholds, n_end):
@@ -836,6 +838,29 @@ class _TurboBatchV(_TurboBatch):
             self.thresholds[row] = self.rngs[row].random()
         self.stats["jumps"] += J
         return result
+
+
+class _Bits:
+    """_TurboBatch._bits' value. A module-level class: one defined inside the method made each instance part of a
+    reference cycle (class <-> its closure), which kept every batch's index tensor alive until a full gc."""
+
+    def __init__(self, n, device):
+        self.n = n
+        self.index = torch.arange(2 ** n, device=device)
+        self.dense = torch.stack([ref._occupation(self.index, n, i) for i in range(n)]) if 0 < n <= 16 else None
+
+    def row(self, i):
+        return self.dense[i] if self.dense is not None else ref._occupation(self.index, self.n, i)
+
+    def weighted(self, c):  # (R', n) -> (R', 2^n)
+        if self.n == 0:
+            return torch.zeros(c.shape[0], 1, dtype=torch.float64, device=c.device)
+        if self.dense is not None:
+            return c @ self.dense
+        out = torch.zeros(c.shape[0], 2 ** self.n, dtype=torch.float64, device=c.device)
+        for i in range(self.n):
+            out += c[:, i:i + 1] * ref._occupation(self.index, self.n, i)
+        return out
 
 
 # ---------------------------------------------------------------- kernels

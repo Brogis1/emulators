@@ -85,12 +85,19 @@ import torch
 from . import noisy_cheb as ref
 from . import rydberg_cheb_fast as ryd
 
-# Memory per row, in vectors of 2^n amplitudes, at the peak (a pass of _locate): the Chebyshev ring of _propagate
-# (BLOCK vectors T_k, T_{k+1}, ...), the probe accumulators (PROBES_MAX + 1 columns at most), and a few states alive
-# beside them (the group's psi, its segment-end states, the jumped rows' start, bracket and tau states). The batch
-# size is the memory budget divided by this (run_sequence_data); H~ itself is shared by all rows and not counted.
+# Memory per row, in vectors of 2^n amplitudes, at the peak: the first pass of _locate over a long window, inside
+# _propagate. Live per row: the probe accumulators (PROBES_MAX + 1 = 65 columns), the ring (BLOCK = 32), the torch
+# step's temporary (1; none with the Triton kernel) and up to 4 states (the group's state at the segment start, the
+# row's restart state after an earlier jump in this segment, its segment-end state, its start copy for _locate; a
+# kept row: the first and its copy in `done`): 102; + 1 spare = 103. The per-probe norm temporaries of _locate
+# (1 vector on CPU, ~1.5 on CUDA), the bracket states and _check_contraction's norms come after the ring is freed.
+# Measured (CPU storage tracker, test/emu_cheb/test_noisy_memory.py: rydberg chain n = 12, dephasing + relaxation,
+# long-window jumps): <= 102 per row. Before the per-probe norms and the freed views: 134-148 (the planner said 104).
+# Outside the rows (run_sequence_data, _plan_bytes): the P accumulators and the H~ caches.
 BLOCK = 32  # ring length (vectors per row)
-ROW_VECTORS = BLOCK + ref.PROBES_MAX + 8  # complex vectors per row at the peak (ring, probe accumulators, states)
+ROW_VECTORS = BLOCK + ref.PROBES_MAX + 1 + 6  # complex vectors per row at the peak (probe block, ring, temporaries)
+SINGLE_ROW_FRACTION = 0.9  # a single row may use this share of the free GPU memory (GPU_FRACTION's headroom is for
+# the allocator's fragmentation across many rows of a batch)
 # Segment cap when rho > 1 (_max_segment_ns): rho^(w s) <= ref.SERIES_GROWTH (shared with noisy_cheb). The series'
 # terms reach ~rho^(w s) ||psi|| and cancel to <= ||psi||, so the round-off is ~eps rho^(w s): 1e4 bounds it by
 # eps CROUZEIX 1e4 = 5e-12 in complex128 (3 decades below the 1e-8 trajectory tolerances). In complex64 that bound
@@ -137,7 +144,10 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     Args:
         single: complex64 instead of complex128.
         max_batch: cap on the rows of a batch (default: memory budget only).
-        memory_bytes: memory the batch may use (default: 40 % of the free GPU memory; 2 GB on CPU).
+        memory_bytes: bytes the run may use on the device: rows of ROW_VECTORS vectors of 2^n amplitudes plus the
+            fixed part (output accumulators, H~ caches; _plan_bytes). MemoryError up front if not even one row fits.
+            Default: ref.GPU_FRACTION (40 %) of the free GPU memory for the batches, a single row up to
+            SINGLE_ROW_FRACTION (90 %); on CPU 2 GB sets the batch size and one row always runs.
         initial_state: as noisy_cheb.simulate.
         on_state: optional hook on the states at every output time, as noisy_cheb.run_sequence_data.
     """
@@ -149,14 +159,7 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     streams = [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(len(sds))]
     stats = dict(trajectories=0, jumps=0, leaks=0, segments=0, matvecs=0, row_matvecs=0, jump_norm_dev=0.0,
                  max_growth=0.0, batches=0)
-    if memory_bytes is None:
-        if device.type == "cuda":
-            # return the caching allocator's free blocks first (as rydberg_cheb_fast): mem_get_info does not count
-            # them, and a run following another one would otherwise get smaller batches (found: turbo 2x slower)
-            torch.cuda.empty_cache()
-            memory_bytes = 0.4 * torch.cuda.mem_get_info(device)[0]  # headroom for allocator fragmentation
-        else:
-            memory_bytes = 2e9
+    budget = _budget(device, memory_bytes)
     out = None
     i = 0
     while i < len(sds):
@@ -166,11 +169,8 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
         key = (id(sds[i].omega), id(sds[i].delta), id(sds[i].phi), sds[i].bad_atoms)
         model = ref._Model(sds[i], device)
         times_ns = model.output_times(eval_fractions)
-        dim = 2 ** int(model.good.sum())
-        # rows that fit: budget / (ROW_VECTORS vectors x 2^n amplitudes x 8 or 16 bytes); leaks only shrink rows
-        r_max = max(1, int(memory_bytes / (ROW_VECTORS * dim * (8 if single else 16))))
-        if max_batch:
-            r_max = min(r_max, max_batch)
+        # rows that fit: (budget - fixed) / (ROW_VECTORS vectors x 2^n amplitudes x 8 or 16 bytes); leaks only shrink
+        r_max = _rows(*_plan_bytes(model, len(times_ns), single), budget, int(model.good.sum()), max_batch)
         j = i + 1
         while j < len(sds) and j - i < r_max and (id(sds[j].omega), id(sds[j].delta), id(sds[j].phi),
                                                      sds[j].bad_atoms) == key:
@@ -188,6 +188,62 @@ def run_sequence_data(sequences, eval_fractions: Sequence[float] = (1.0,), seed:
     n_traj = stats["trajectories"]
     return ref.NoisyResults(times_ns=times_ns, probabilities=(out["P"] / n_traj).cpu(), occupations=out["occ"],
                             correlations=(out["corr"] / n_traj).cpu(), leaked=out["leaked"], stats=stats)
+
+
+def _budget(device: torch.device, memory_bytes: float | None) -> tuple[float, float, str]:
+    """(bytes for a batch, bytes a single row may take, what that limit is) for _rows.
+
+    memory_bytes (the user's budget) is both. CUDA default: GPU_FRACTION of the free memory for batches (headroom for
+    the allocator's fragmentation across rows), SINGLE_ROW_FRACTION for a lone row. CPU default: 2 GB sets the batch
+    size and one row always runs (no limit)."""
+    if memory_bytes is not None:
+        return memory_bytes, memory_bytes, "memory_bytes"
+    if device.type == "cuda":
+        # return the caching allocator's free blocks first (as rydberg_cheb_fast): mem_get_info does not count
+        # them, and a run following another one would otherwise get smaller batches (found: turbo 2x slower)
+        torch.cuda.empty_cache()
+        free = torch.cuda.mem_get_info(device)[0]
+        what = f"{SINGLE_ROW_FRACTION:.0%} of the {free / 2 ** 30:.1f} GiB free on the GPU"
+        return ref.GPU_FRACTION * free, SINGLE_ROW_FRACTION * free, what
+    return 2e9, math.inf, ""
+
+
+def _rows(per_row: float, fixed: float, budget: tuple, n: int, max_batch: int | None) -> int:
+    """Rows per batch: (budget - fixed) / per_row, at most max_batch; one row if none fits in the batch budget but one
+    fits under the single-row limit; otherwise MemoryError now, not a CUDA out-of-memory error deep in a jump search."""
+    batch_bytes, limit, what = budget
+    rows = int((batch_bytes - fixed) // per_row)
+    if rows < 1:
+        if fixed + per_row > limit:
+            gib = 2 ** 30
+            raise MemoryError(
+                f"{n} atoms: one trajectory needs {per_row / gib:.1f} GiB ({per_row / 2 ** n:.0f} bytes x 2^{n}) plus "
+                f"{fixed / gib:.1f} GiB of output accumulators and H~ caches, more than the {limit / gib:.1f} GiB "
+                f"available ({what}). Use single=True (half the bytes per row), fewer atoms, a larger GPU, or fewer "
+                f"output times (each costs 2^n_total float64 twice).")
+        rows = 1
+    return min(rows, max_batch) if max_batch else rows
+
+
+def _cache_bound(model, entry_bytes: Sequence[float]) -> tuple[int, float]:
+    """(entries, spill bytes) bounding H~ caches (keyed by piece and active atoms, noisy_cheb._cache_entries entries)
+    with entries of entry_bytes each: their bytes <= entries x sum(entry_bytes) + spill. Keys: the pieces, unbounded
+    with leakage (new active sets). A cache holds at most min(keys, max(2, CACHE_BYTES / entry)) entries: <= keys x
+    entry and <= max(2 entry, CACHE_BYTES), both below 2 entries + min(CACHE_BYTES, keys x entry). Leakage mixes entry
+    sizes, which this may undercount (ponytail: a per-dimension count if that ever matters)."""
+    keys = len(model.pieces) if not model.leak else math.inf
+    spill = sum(min(ref.CACHE_BYTES, keys * e) for e in entry_bytes) if keys > 2 else 0
+    return min(keys, 2), spill
+
+
+def _plan_bytes(model, n_times: int, single: bool) -> tuple[float, float]:
+    """(bytes per row, fixed bytes) of a batch of `model`. Per row: ROW_VECTORS vectors of 2^n. Fixed: the P
+    accumulators (run_sequence_data's total and the batch's, n_times x 2^n_total float64 each) and the two H~ caches
+    (_hams: 48 bytes per amplitude per entry, _interaction: 16) at their bound (_cache_bound)."""
+    dim = 2 ** int(model.good.sum())
+    entries, spill = _cache_bound(model, (48 * dim, 16 * dim))
+    fixed = 2 * n_times * 2 ** model.n_total * 8 + entries * (48 + 16) * dim + spill
+    return ROW_VECTORS * dim * (8 if single else 16), fixed
 
 
 class _Batch:
@@ -335,6 +391,7 @@ class _Batch:
         # rows are grouped by their set of active atoms (leakage shrinks it): all rows of a group share H~ and a
         # state dimension, so they evolve as one block
         groups = {tuple(model.good): (list(range(R)), psi)}  # active mask -> (rows, states), all at time t
+        del psi  # groups holds it; this name would keep the initial block alive for the whole run
         self.res = dict(P=torch.zeros(T, 2 ** n_total, dtype=torch.float64, device=self.device),
                         corr=torch.zeros(T, n_total, n_total, dtype=torch.float64, device=self.device),
                         occ=torch.zeros(R, T, n_total, dtype=torch.float64),
@@ -427,6 +484,7 @@ class _Batch:
                                        self.stats).to(self.dtype)
                 self.thresholds[row] = self.rngs[row].random()
                 self._add(pending, tuple(act), [row], new[None], t_rows[idx[k]] + 1000 * tau[k])
+            del psi_tau, new  # applied: kept, they would sit beside the next pass's probe block
         return {a: (rows, torch.cat(states)) for a, (rows, states) in done.items()}
 
     @staticmethod
@@ -469,7 +527,9 @@ class _Batch:
             m = min(ref.PROBES_MAX, ref._probe_count(h.w * window[todo].max()))
             nodes = window[todo, None] * (1 - np.cos(np.pi * np.arange(m + 1) / m)) / 2  # (rows, m + 1), increasing
             states = self._propagate(h, step, start, nodes)  # (len(todo), m + 1, dim)
-            norms = states.abs().square().sum(2).double().cpu().numpy()
+            # one probe at a time: |psi|^2 of the whole (rows, m + 1, 2^n) block would be a second block beside it
+            # (CPU: abs and square, 2 x 1/2 vector per probe; more on CUDA); each row's sum is the same reduction
+            norms = torch.stack([states[:, j].abs().square().sum(1) for j in range(m + 1)], 1).double().cpu().numpy()
             refine, new_start = [], []
             for a, row in enumerate(todo):
                 below = np.nonzero(norms[a] <= thresholds[row])[0]
@@ -487,8 +547,10 @@ class _Batch:
                     offset[row] += nodes[a, k - 1]
                     window[row] = nodes[a, k] - nodes[a, k - 1]
             todo = np.array(refine, int)
+            # stack copies the bracket states; the views in new_start would otherwise keep this pass's whole
+            # probe block alive through the next pass (as bracket_start's clone above)
             start = torch.stack(new_start) if new_start else None
-            del states
+            del states, new_start
         # psi(tau) from the probe before the crossing: a series over tau - s_{k-1} < one probe gap (few terms), one
         # column per row (offsets differ, so per-row coefficients); the norm there should equal r_b
         psi_tau = self._propagate(h, step, torch.stack(bracket_start), (tau - left)[:, None])[:, 0]
@@ -554,6 +616,7 @@ class _Batch:
             step(ring[i - 1], ring[i - 2], ring[i])
             i += 1
         flush(min(i, n_terms - k0))
+        del ring  # free before the norms of _check_contraction (a CUDA norm may take temporaries beside acc)
         self.stats["matvecs"] += n_terms - 1
         self.stats["row_matvecs"] += (n_terms - 1) * R
         # back from H~ to H_eff per (row, column): e^{-i Re(c) s} (long double angle) e^{Im(c) s} (G's centre: decay)
@@ -569,7 +632,10 @@ class _Batch:
         than round-off means the series' cancellation destroyed the state (segment too long for its rho:
         _max_segment_ns) or the bounds are wrong. FloatingPointError instead of silently wrong jumps."""
         slack = 1e-3 if self.dtype == torch.complex64 else ref.GROWTH_SLACK  # as the ellipse guard of flush
-        growth = float((states.norm(dim=2) / norm0[:, None]).max())
+        # one output at a time, as _locate's norms: a complex norm over the whole (R, m, 2^n) block may take
+        # block-sized temporaries on CUDA
+        norms = torch.stack([states[:, j].norm(dim=1) for j in range(states.shape[1])], 1)
+        growth = float((norms / norm0[:, None]).max())
         if not growth <= 1 + slack:
             raise FloatingPointError(f"series output norm {growth:.3e} x its input's: round-off destroyed the state")
 

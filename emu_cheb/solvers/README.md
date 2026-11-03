@@ -31,6 +31,7 @@ emu_cheb/
 ci/emu_cheb/pyproject.toml         packaging (symlinks, as ci/emu_sv)
 test/emu_cheb/
 ├── test_backend.py  test_engine_hook.py  test_fid.py  test_self_checks.py     pytest
+├── test_noisy_memory.py           noisy engines' peak memory against their planner (CPU, always on)
 ├── test_stress.py  stress_cases.py                stress suite: light (local) and heavy (cluster) tiers
 ├── validation/                    noisy_vs_emu_mps.py harness, FRESNEL job array and comparison
 └── cluster/                       pasqal-dgx: Slurm templates, persistent GPU test runner, GPU checks
@@ -162,9 +163,13 @@ Step by step, with derivations and references: [../ALGORITHMS.md](../ALGORITHMS.
 * **Speed**: fused Triton step kernels (one launch per Chebyshev term), trajectories batched as rows of one block,
   shot-to-shot samples batched with per-row Hamiltonians, and for $2^n \le 4096$ a kernel that runs a whole series in
   one launch (one thread block per trajectory).
-* **Memory**: batch sizes from 40 % of the free GPU memory (after emptying PyTorch's cache); caches of $2^n$ vectors
-  bounded to 1 GB; no view keeps a large block alive; the reference engine stops with a clear `MemoryError` when its
-  probe block does not fit (n ≈ 25+).
+* **Memory**: a trajectory (batch row) of `noisy_cheb_fast` / `noisy_cheb_turbo` holds at most `ROW_VECTORS` = 103
+  vectors of $2^n$ amplitudes (16 B each, 8 B with `single=True`: the 65-probe block of a long-window jump search, the
+  32-vector ring, a few states), beside a fixed part (two $T\times2^n$ float64 output accumulators, $H$ caches of
+  $2^n$ vectors bounded to 1 GB each). Batch sizes from 40 % of the free GPU memory (after emptying PyTorch's cache)
+  minus the fixed part; a single trajectory may take up to 90 %; if even that does not fit, a `MemoryError` before
+  any work (n = 25 in complex128 on a 40 GB A100: 51.5 GiB per trajectory). The reference engine stops with a clear
+  `MemoryError` when its probe block does not fit (n ≈ 25+). No view keeps a large block alive.
 
 ## NMR signals (`fid_cheb`)
 
@@ -234,8 +239,12 @@ All of it rerun with each engine (`noisy_cheb`, `noisy_cheb_fast`, `noisy_cheb_t
   (max z ≤ 3.0 over 33 values), with noise effects of 6–18 standard errors. FRESNEL with 2000 emu-mps trajectories
   (cluster array) and exact Lindblad: all three agree (max z ≤ 2.9), noise effect 39 standard errors.
 * **Memory** (`test/emu_cheb/cluster/gpu_memory_check.py`, A100-40GB, time-dependent drive): peak 15 GiB (reference, n = 24),
-  20–21 GiB (fast / turbo, n = 24, 8 trajectories), 34 GiB (`heisenberg_cheb_fast.evolve`, n = 26); no growth across
-  repeated runs.
+  20–21 GiB (fast / turbo, n = 24, 8 trajectories, on that workload's short windows: not an upper bound), 34 GiB
+  (`heisenberg_cheb_fast.evolve`, n = 26); no growth across repeated runs. Upper bound of fast / turbo per batch:
+  rows × 103 × $2^n$ × 16 B + 2 $T$ $2^n$ × 8 B + $H$ caches (`_plan_bytes`), reached by jumps in windows longer than
+  32 / w (long segments under dephasing + relaxation): 25.75 GiB per trajectory at n = 24, one trajectory per batch
+  on a 40 GB A100 (before the fix of 2026-11-03 this path needed ~43 GiB and ran out of memory;
+  `test/emu_cheb/test_noisy_memory.py` checks the bound on CPU).
 
 ### Stress tests
 
