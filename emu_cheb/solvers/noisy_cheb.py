@@ -45,10 +45,12 @@ Method (Monte Carlo wave function, as emu-mps, without time step or truncation e
    polynomial propagators for open systems [7]; the noiseless machinery (Bessel coefficients, ring of vectors,
    step kernel) is rydberg_cheb_fast's and is documented there.
 3. One series per segment gives psi at all its probe times (the coefficients alone depend on t): the segment
-   [t0, t1] (t1 = next output time or piece boundary, at most _probe_window(PROBES_MAX) / w long) is probed at
-   M + 1 Chebyshev-Lobatto times, M = _probe_count(w (t1 - t0)). The norm is non-increasing and smooth; if it falls
-   below r, the jump time is the root of its polynomial interpolant (bracketed by the probes), and psi at that time
-   is one short series from the probe before it. stats["jump_norm_dev"] = max |N(t_jump) - r| (measured ~1e-13).
+   [t0, t1] (t1 = next output time or piece boundary, at most _probe_window(PROBES_MAX) / w long, and when rho > 1
+   at most ln(SERIES_GROWTH) / (w ln rho): the round-off cap shared with noisy_cheb_fast, see SERIES_GROWTH) is
+   probed at M + 1 Chebyshev-Lobatto times, M = _probe_count(w (t1 - t0)). The norm is non-increasing and smooth; if
+   it falls below r, the jump time is the root of its polynomial interpolant (bracketed by the probes), and psi at
+   that time is one short series from the probe before it. stats["jump_norm_dev"] = max |N(t_jump) - r| (measured
+   ~1e-13).
    Why M ~ w (t1 - t0): N(s) = e^{2 Im(c) s} ||e^{-i w s H~} psi||^2; the second factor is entire in s, of exponential
    type about 2 w (eigenvalue differences of w H~), and interpolation at Chebyshev points of an interval of half-length
    (t1 - t0) / 2 converges geometrically once the degree exceeds about type x half-length = x = w (t1 - t0) [8]: the
@@ -130,7 +132,8 @@ CROUZEIX = 1 + 2 ** 0.5  # ||f(A)|| <= CROUZEIX max_{W(A)} |f| for every polynom
 # The former margin, a constant 16, left |J_m(x)| = 4e-8 at x = 16 and 1.2e-5 at x = 48: harmless with Gershgorin
 # bounds (w ~2x the spectrum, the extreme frequencies weak), but with Lanczos bounds noisy_cheb_turbo's jump_norm_dev
 # reached 9e-11 and occupations moved by 1e-8 (light stress cases xyz-square4 bad_atoms, xyz-triangular3 high_rate).
-# With PROBES_AIRY = 5 the margin is 16 + 5 x^(1/3) >= 29 for x >= 16: |J_m(x)| <= 1e-14 over the whole window range.
+# With PROBES_AIRY = 5 the margin is 16 + 5 x^(1/3) >= 29 for x >= 16: |J_m(x)| <= 2e-14 over the whole window range
+# (largest at the cap, |J_64(32.1)| = 1.9e-14).
 # PROBES_MAX bounds the probe block (m + 1 vectors of 2^n) and the GEMM cost (m + 1) K 2^n per segment; it now
 # allows x <= _probe_window(64) = 32.1 per segment (was 48).
 PROBES_MIN, PROBES_MAX, PROBES_AIRY = 16, 64, 5
@@ -144,7 +147,9 @@ def _probe_count(x: float) -> int:
 
 def _probe_window(m: int) -> float:
     """Largest x with _probe_count(x) <= m: x = u^3, u the real root of u^3 + PROBES_AIRY u = m - PROBES_MIN
-    (Cardano; one real root, the cubic is increasing), shrunk by 1e-12 so that rounding cannot make the count m + 1."""
+    (Cardano; one real root, the cubic is increasing), shrunk by 1e-12 against the rounding of the cube. A window
+    rebuilt from float times, w ((t + x / w) - t), errs by ~ulp(t) / (t1 - t) relative, more than 1e-12 when w t is
+    large (w ~ 3e4 rad/us at t ~ 60 us), and can then count m + 1: callers clamp the count to m."""
     q, s = m - PROBES_MIN, math.sqrt((m - PROBES_MIN) ** 2 / 4 + PROBES_AIRY ** 3 / 27)
     return (math.cbrt(q / 2 + s) + math.cbrt(q / 2 - s)) ** 3 * (1 - 1e-12)
 
@@ -152,6 +157,11 @@ def _probe_window(m: int) -> float:
 # Round-off in the three-term recurrence perturbs ||T_k psi|| by ~k eps to k^2 eps relatively; wrong spectral
 # bounds grow it geometrically, like (rho_true / rho)^k. 1e-6 separates the two by orders of magnitude.
 GROWTH_SLACK = 1e-6  # relative slack of the check ||T_k psi|| <= CROUZEIX rho^k ||psi||
+# Segment cap when rho > 1, all engines: w s <= ln(SERIES_GROWTH) / ln(rho). A series' terms reach ~rho^(w s) ||psi||
+# and cancel to a norm <= ||psi||, leaving ~eps CROUZEIX rho^(w s) = 5e-12 of round-off in complex128 (derivation,
+# measurements and the complex64 value: noisy_cheb_fast). The probe cap alone, w s <= 32.1, keeps rho^(w s) <= 1e4
+# only for rho <= 1.33 (rho = 1.59 would allow 3e6).
+SERIES_GROWTH = 1e4
 BLOCK = 32  # ring length of the series (vectors): T_{k0} ... T_{k0+31}, accumulated by one GEMM when full
 CACHE_BYTES = 2 ** 30  # Hamiltonian caches hold at most this many bytes of 2^n vectors (and always >= 2 entries)
 GPU_FRACTION = 0.4  # share of the free GPU memory the series may use (headroom for allocator fragmentation)
@@ -399,12 +409,17 @@ class _Model:
         for p, (ta, tb, *_) in enumerate(self.pieces):
             while t < tb - 1e-9:
                 h = self.ham(p, tuple(active))  # rebuilt only when the piece or the set of active atoms changes
-                # segment end: piece end, next output time, or the length that probes_max probes resolve
-                # (w (t1 - t) <= _probe_window(probes_max), so m below stays <= probes_max; 1000: us -> ns)
+                # segment end: piece end, next output time, the length that probes_max probes resolve
+                # (w (t1 - t) <= _probe_window(probes_max)), or the round-off cap rho^(w (t1 - t)) <= SERIES_GROWTH
+                # (1000: us -> ns)
                 next_out = out_times[j] if j < T else np.inf
-                t1 = min(tb, next_out if next_out > t + 1e-9 else np.inf, t + 1000 * _probe_window(probes_max) / h.w)
+                x_max = min(_probe_window(probes_max),
+                            math.log(SERIES_GROWTH) / math.log(h.rho) if h.rho > 1 else math.inf)
+                t1 = min(tb, next_out if next_out > t + 1e-9 else np.inf, t + 1000 * x_max / h.w)
                 delta_us = (t1 - t) / 1000
-                m = _probe_count(h.w * delta_us)  # enough probes to interpolate the norm (~ w delta + Bessel tail)
+                # enough probes to interpolate the norm (~ w delta + Bessel tail); min: float time arithmetic can
+                # round w delta past the window (_probe_window)
+                m = min(probes_max, _probe_count(h.w * delta_us))
                 # s_j = Delta (1 - cos(pi j / m)) / 2, j = 0..m: the extrema of T_m mapped from [-1, 1] to [0, Delta]
                 # (reversed so that s_0 = 0, s_m = Delta). Interpolation there is near-optimal, unlike on equispaced
                 # points (Runge), and has the simple barycentric weights of _interpolated_root [8], [11].

@@ -18,7 +18,8 @@ Optimizations:
    step kernel, memory-bound from n ~ 18, runs up to ~1.9x faster.
 Random numbers: one numpy stream per trajectory (SeedSequence(seed).spawn), consumed as noisy_cheb's
 _Model.trajectory (threshold; per jump: operator choice, new threshold). In complex128 a trajectory is therefore the
-same as noisy_cheb's with that stream, whatever the batch: the self-check verifies it, plus the Lindblad limit.
+same as noisy_cheb's with that stream, whatever the batch, up to round-off (when rho > 1 the segment ends depend on
+which groups of active atoms the batch holds: _max_segment_ns): the self-check verifies it, plus the Lindblad limit.
 5. Interaction part reused across drive steps: a time-dependent drive (pulse shapes, local pulses, DMM) changes only
    the detunings, Rabi frequencies and phases between pieces; the interaction diagonal and pair amplitudes are built
    once per coupling matrix, and all pieces share one spectral interval (the union of theirs), so that segments of
@@ -39,7 +40,7 @@ non-Hermitian Chebyshev series, is derived in noisy_cheb and not repeated here):
   noise) ||T_k psi|| grows up to ~rho^k, the terms reach ~rho^(w s) ||psi|| and cancel to a norm <= ||psi||, leaving
   ~eps rho^(w s) in psi and in the norm that decides the jumps. Uncapped, a 1 us segment at rho = 1.13, w = 664
   rad/us had terms ~1e25-1e29: norms grew inside the segment, half the jumps were missed, <n> off by 0.25. So segments
-  are cut where rho^(w s) = SERIES_GROWTH (_max_segment_ns; noisy_cheb's probe cap on w s plays that role there),
+  are cut where rho^(w s) = SERIES_GROWTH (_max_segment_ns; noisy_cheb caps its segments the same way),
   and a series whose output norm exceeds its input's (impossible: G >= 0) raises FloatingPointError
   (_check_contraction). Measured against noisy_cheb, same streams: <= 2e-14.
 * The end value decides whether a jump happened. d ||psi||^2 / dt = -2 <psi|G|psi> <= 0 (G >= 0), so the norm is
@@ -90,17 +91,20 @@ from . import rydberg_cheb_fast as ryd
 # size is the memory budget divided by this (run_sequence_data); H~ itself is shared by all rows and not counted.
 BLOCK = 32  # ring length (vectors per row)
 ROW_VECTORS = BLOCK + ref.PROBES_MAX + 8  # complex vectors per row at the peak (ring, probe accumulators, states)
-# Segment cap when rho > 1 (_max_segment_ns): rho^(w s) <= SERIES_GROWTH. The series' terms reach ~rho^(w s) ||psi||
-# and cancel to <= ||psi||, so the round-off is ~eps rho^(w s): 1e4 bounds it by eps CROUZEIX 1e4 = 5e-12 in complex128
-# (3 decades below the 1e-8 trajectory tolerances) and 1.4e-3 in complex64 (where GROWTH_SLACK is 1e-3); the bound is
-# pessimistic (actual terms ~ rho^(0.6-0.8 w s)). Measured on 2 atoms, rho = 1.131, w = 664 rad/us, 2 us, 200
-# trajectories, per-trajectory max |d<n>| against noisy_cheb (same streams) and Chebyshev matvecs:
+# Segment cap when rho > 1 (_max_segment_ns): rho^(w s) <= ref.SERIES_GROWTH (shared with noisy_cheb). The series'
+# terms reach ~rho^(w s) ||psi|| and cancel to <= ||psi||, so the round-off is ~eps rho^(w s): 1e4 bounds it by
+# eps CROUZEIX 1e4 = 5e-12 in complex128 (3 decades below the 1e-8 trajectory tolerances). In complex64 that bound
+# would be 1.4e-3, above the 1e-3 slack of the contraction guard (_check_contraction), so complex64 caps at
+# SERIES_GROWTH_SINGLE = 1e2: 2.9e-5. The bound is pessimistic (actual terms ~ rho^(0.6-0.8 w s)). Measured on 2
+# atoms, rho = 1.131, w = 664 rad/us, 2 us, 200 trajectories, per-trajectory max |d<n>| against noisy_cheb (same
+# streams) and Chebyshev matvecs:
 #   SERIES_GROWTH  1e2      1e4      1e6      1e8      1e10     uncapped
 #   max |d<n>|     1e-15    1e-15    5e-15    3e-14    2e-13    0.25 bias (z = 17 against Lindblad), half the jumps
 #   matvecs        29.5k    33.0k    36.5k    39.0k    40.6k    (segments 222 / 156 / 129 / 119 / 104 / 43)
 # Shorter segments cut fewer tail terms (the 1e-16 cut on |J_k| rho^k), so the cap costs no matvecs, only segments.
-# complex64 at 1e4: max |d<n>| 7e-7 against complex128, same jumps.
-SERIES_GROWTH = 1e4
+# complex64 against complex128 (seed 1, same jumps): max |d<n>| 1.2e-6 at 1e4, 4e-7 at 1e2 (222 segments, 30.5k
+# matvecs).
+SERIES_GROWTH_SINGLE = 1e2  # complex64's cap (complex128: ref.SERIES_GROWTH)
 
 
 def simulate(sequence, noise_model=None, n_trajectories: int = 1, eval_fractions: Sequence[float] = (1.0,),
@@ -353,14 +357,18 @@ class _Batch:
         return self.res
 
     def _max_segment_ns(self, groups, p):
-        """Longest segment (ns) whose series keeps its round-off small: rho^(w s) <= SERIES_GROWTH for every group.
+        """Longest segment (ns) whose series keeps its round-off small: rho^(w s) <= ref.SERIES_GROWTH (complex64:
+        SERIES_GROWTH_SINGLE) for every group.
 
         The series sums c_k T_k(H~) psi with ||T_k psi|| up to CROUZEIX rho^k ||psi|| and |c_k| ~ |J_k(w s)| (order 1
         up to k ~ w s), so its terms reach ~rho^(w s) ||psi|| while the sum, e^{-i H_eff s} psi, has norm <= ||psi||:
         the cancellation leaves ~eps rho^(w s) ||psi|| of round-off in the state and in the norm that decides the jumps.
         rho = 1 (Pauli noise, Hermitian H~ up to a constant decay): no cap. Integer ns when >= 1 ns, so that the
         equal-length pieces of a long segment share their Bessel table (_coef_cached)."""
-        cap = min((1000 * math.log(SERIES_GROWTH) / (h.w * math.log(h.rho)) for h in
+        growth = SERIES_GROWTH_SINGLE if self.dtype == torch.complex64 else ref.SERIES_GROWTH
+        # groups created by a leak inside this sub-segment enter the cap only from the next one (a reduced system has
+        # a smaller w ln rho for Rydberg n.n / XY couplings; _check_contraction catches a violation)
+        cap = min((1000 * math.log(growth) / (h.w * math.log(h.rho)) for h in
                    (self.ham(p, a)[0] for a in groups) if h.rho > 1), default=math.inf)
         return math.floor(cap) if 1 <= cap < math.inf else cap
 

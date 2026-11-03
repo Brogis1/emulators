@@ -106,10 +106,11 @@ The run stops if max |sum_x P(x) - 1| exceeds norm_tol(K) = max(1e-12, eps K) (F
 <= 9e-15 at K ~ 1e3.
 
 Differences from rydberg_cheb.evolve: keyword arguments bounds and memory_bytes; group_size accepted and ignored;
-norm_tol(K) >= 1e-12 instead of 1e-10 (can raise where rydberg_cheb passes); MemoryError (output too large for the device)
-instead of torch.OutOfMemoryError; ValueError on complex, non-finite or malformed inputs and on H proportional to the
-identity; more stats keys, and with bounds="lanczos" or several segments "half_width" and "matvecs" describe the final
-interval and all segments; the result is always contiguous on `device`.
+norm_tol(K) = max(1e-12, eps K) instead of 1e-10 (tighter for K < ~4.5e5: can raise where rydberg_cheb passes; looser
+for K > ~4.5e5); MemoryError (output too large for the device) instead of torch.OutOfMemoryError; ValueError on
+complex, non-finite or malformed inputs and on H proportional to the identity; more stats keys, and with
+bounds="lanczos" or several segments "half_width" and "matvecs" describe the final interval and all segments; the result
+is always contiguous on `device`.
 
 Requires numpy, scipy, torch; triton (shipped with CUDA builds of torch) for the fast kernel. x86-64 Linux long double
 (80-bit) or better is expected for the Bessel values and the global phase; with a float64 long double a warning is
