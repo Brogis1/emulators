@@ -26,7 +26,6 @@ from scipy.special import jv
 
 from emu_base import PulserData
 from emu_cheb import BitStrings, ChebBackend, ChebConfig, StateResult
-from emu_cheb.backend import initial_bits
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
 from emu_cheb.solvers import noisy_cheb, noisy_cheb_fast, noisy_cheb_turbo
 from emu_cheb.solvers import rydberg_cheb_fast as ryd
@@ -66,6 +65,26 @@ def check(name, case, error, tol, **extra):
     if row["passed"] or extra.get("role") == "cross-check":
         return []
     return [f"{name} {row.get('case')}: error {error:.2e} > tol {tol:.0e} {extra}"]
+
+
+def _triton(n, device):
+    """The quench solvers' step runs the Triton kernel (rydberg_cheb_fast / heisenberg_cheb_fast _make_step)."""
+    return bool(ryd.triton is not None and ryd.USE_TRITON and torch.device(device).type == "cuda"
+                and 2 ** n >= ryd.TILE)
+
+
+def switch_path(case, expected, taken, **extra):
+    """cuda: a failed row when a size switch did not take the expected path (a moved threshold, Triton missing), so a
+    switch cannot silently degenerate to one side; thresholds written out here, not read from the solvers. cpu: []."""
+    if DEVICE != "cuda":
+        return []
+    return check("switch_path", case, float(expected != taken), 0.0, expected=expected, taken=taken, **extra)
+
+
+def _small_expected(n_good):
+    """turbo's single-launch kernel (vectorized: one output per series, MP = SMALL_M = 4 accumulators) on cuda for
+    32 <= 2^n <= SMALL_DIM = 4096 with 4 x 2^n <= SMALL_ELEMS = 16384: n = 5 .. 12 (n = good atoms; no case leaks)."""
+    return 5 <= n_good <= 12
 
 
 # ---------------------------------------------------------------- always on
@@ -147,6 +166,28 @@ def test_cases_are_well_formed():
     assert len(sc.noisy_backend_cases()) > 0
     for c in sc.dense_backend_cases("cuda") + sc.noisy_dense_cases("light"):  # the new drives build (local, piecewise)
         sc.pulser_sequence(c)
+        if c.shape == "lattice3d":  # genuinely 3D from n = 4: not coplanar
+            assert np.linalg.matrix_rank(c.positions[1:] - c.positions[0]) == 3, c.id
+
+
+def test_dense_values_on_cpu():
+    """dense_values returns cpu tensors whatever the default device around it (on cuda a tensor built under the cuda
+    default device met ChebBackend's cpu results: every backend_vs_dense row failed with a device mismatch). On a
+    cpu-only machine the stand-in is the meta device (no data: any tensor left on the default device is meta), and the
+    independent moments match dense_reference.state_dynamics from a non-symmetric start (bit order)."""
+    case = sc.make_case("rydberg", "chain", 2, "typical", "short", initial="neel", durations=sc.PULSER_DURATIONS)
+    seq, extra = sc.pulser_sequence(case)
+    config = ChebConfig(observables=sc.observables(case), initial_state=sc.initial_state(case), gpu=False,
+                        log_level=logging.WARN, **extra)
+    sd, bits = _sample(seq, config)
+    assert bits == "10"
+    rows = list(range(len(sd.target_times)))
+    with torch.device("meta"):
+        occ, corr, energy, _ = dense_values(case, seq, sd, bits, rows, "cpu")
+    assert {t.device.type for t in (occ, corr, energy)} == {"cpu"}
+    assert torch.equal(occ[0], torch.tensor([1.0, 0.0], dtype=torch.float64))
+    assert (occ - dr.state_dynamics(sd, dense_interaction(case, seq), bits)[rows]).abs().max() < 1e-12
+    assert torch.equal(torch.diagonal(corr, dim1=1, dim2=2), occ)
 
 
 # ---------------------------------------------------------------- quench solvers vs dense expm
@@ -193,9 +234,12 @@ def test_quench_planner_vs_dense(model):
             continue
         ref = reference if output == "state" else np.abs(reference) ** 2
         path = dict(output=output, segments=stats["segments"], output_on_host=stats["output_on_host"],
-                    block=stats["block"], budget_vectors=PLANNER_VECTORS)
+                    block=stats["block"], budget_vectors=PLANNER_VECTORS, triton=_triton(case.n, DEVICE))
         failures += check("quench_planner_vs_dense", case, np.abs(out - ref).max(), 1e-10, **path)
         failures += check("quench_planner_segmented", case, 0.0 if stats["segments"] > 1 else 1.0, 0.0, **path)
+        if output == "state":  # cuda: 4 complex outputs (8 vectors) + the series exceed 17 vectors on the device
+            failures += check("quench_planner_output_on_host", case, 0.0 if stats["output_on_host"] else 1.0, 0.0,
+                              **path)
     assert not failures, failures
 
 
@@ -203,7 +247,8 @@ def quench_checks(case):
     """psi(t) of both quench solvers, both spectral bounds, against dense expm; equal <n_i> on symmetric registers."""
     module, J, omega, delta, times = sc.quench_inputs(case)
     reference = module._dense_reference(J[0], omega[0], delta[0], times)
-    failures = []
+    triton = _triton(case.n, DEVICE)
+    failures = switch_path(case, case.n >= 8, triton, engine="quench")  # Triton step from 2^n >= TILE = 256
     for bounds in ("gershgorin", "lanczos"):
         stats: dict = {}
         t0 = time.perf_counter()
@@ -217,7 +262,7 @@ def quench_checks(case):
         psi = psi.cpu().numpy()[:, 0]
         failures += check("quench_vs_dense", case, np.abs(psi - reference).max(), 1e-10, bounds=bounds,
                           seconds=time.perf_counter() - t0, matvecs=stats["matvecs"], segments=stats["segments"],
-                          half_width=stats["half_width"], bounds_used=stats["bounds_used"])
+                          half_width=stats["half_width"], bounds_used=stats["bounds_used"], triton=triton)
         if case.shape in sc.SYMMETRIC and case.drive != "local":
             occ = ryd.moments(torch.as_tensor(np.abs(psi) ** 2), case.n)[0]
             failures += check("quench_symmetry", case, (occ - occ[:, :1]).abs().max(), 1e-10, bounds=bounds)
@@ -276,8 +321,10 @@ def noisy_engine_checks(case, dense_jumps=True, lindblad=True):
     except Exception as e:
         failures += check("noisy_fast_vs_turbo", case, float("inf"), 1e-8, exception=f"{type(e).__name__}: {e}"[:300])
     else:
+        path = dict(engine="turbo", small_kernel_calls=b.stats["small_kernel_calls"])
         failures += check("noisy_fast_vs_turbo", case, (a.occupations.cpu() - b.occupations.cpu()).abs().max(), 1e-8,
-                          jumps=b.stats["jumps"])
+                          jumps=b.stats["jumps"], **path)
+        failures += switch_path(case, _small_expected(int(model.good.sum())), path["small_kernel_calls"] > 0, **path)
 
     if not lindblad:
         return failures
@@ -293,7 +340,8 @@ def noisy_engine_checks(case, dense_jumps=True, lindblad=True):
     except Exception as e:
         return failures + check("noisy_turbo_vs_lindblad", case, float("inf"), 5.0, n_traj=n_traj,
                                 exception=f"{type(e).__name__}: {e}"[:300])
-    failures += check("noisy_turbo_vs_lindblad", case, z, 5.0, n_traj=n_traj, seconds=seconds, jumps=res.stats["jumps"])
+    failures += check("noisy_turbo_vs_lindblad", case, z, 5.0, n_traj=n_traj, seconds=seconds, jumps=res.stats["jumps"],
+                      engine="turbo", small_kernel_calls=res.stats["small_kernel_calls"])
     # |N(tau) - r| at the located jumps: the probe count's Bessel margin (noisy_cheb._probe_count) under turbo's
     # tight Lanczos bounds (a margin of 16 gave 1.6e-10)
     return failures + check("noisy_turbo_jump_norm", case, res.stats["jump_norm_dev"], 1e-13, jumps=res.stats["jumps"])
@@ -455,19 +503,26 @@ def compare_noisy(case, reference, n_traj=2000, n_ref=200):
         return failures
     failures = check(name, case, error, bound, role="cross-check", **extras)
     if spam:
-        tol = 5 * 0.5 / n_traj ** 0.5 + 5 * 0.5 / (n_traj * shots) ** 0.5
-        try:
-            rho = ref.state[-1].data.cpu()
-            exact = noisy_cheb.readout(rho.diagonal().real.double(), 0.3, 0.2)
-            counts = cheb.final_bitstrings
-            freq = torch.tensor([counts.get(format(x, f"0{case.n}b"), 0) for x in range(2 ** case.n)],
-                                dtype=torch.float64) / (n_traj * shots)
-            error = (freq - exact).abs().max()
-        except Exception as e:
-            return failures + check("noisy_backend_bitstrings", case, float("inf"), tol, role="cross-check",
-                                    exception=f"{type(e).__name__}: {e}"[:300])
-        failures += check("noisy_backend_bitstrings", case, error, tol, role="cross-check")
+        failures += check_bitstrings("noisy_backend_bitstrings", case, cheb, lambda: ref.state[-1].data.diagonal().real,
+                                     n_traj, shots, role="cross-check")
     return failures
+
+
+def check_bitstrings(name, case, cheb, diagonal, n_traj, shots, **extra):
+    """ChebBackend's final bitstring frequencies (n_traj x shots shots) against readout(diag rho(T)) with spam_extreme's
+    rates: |difference| <= 5 x 0.5 / sqrt(n_traj) (trajectories) + 5 x 0.5 / sqrt(n_traj shots) (shots).
+    diagonal: a callable returning diag rho(T) (2^n,), called inside the try (a failing reference is a failed row)."""
+    tol = 5 * 0.5 / n_traj ** 0.5 + 5 * 0.5 / (n_traj * shots) ** 0.5
+    rates = sc.NOISE["spam_extreme"][1]
+    try:
+        exact = noisy_cheb.readout(diagonal().double().cpu(), rates["p_false_pos"], rates["p_false_neg"])
+        counts = cheb.final_bitstrings
+        freq = torch.tensor([counts.get(format(x, f"0{case.n}b"), 0) for x in range(2 ** case.n)],
+                            dtype=torch.float64) / (n_traj * shots)
+        error = (freq - exact).abs().max()
+    except Exception as e:
+        return check(name, case, float("inf"), tol, exception=f"{type(e).__name__}: {e}"[:300], **extra)
+    return check(name, case, error, tol, n_traj=n_traj, shots=shots, **extra)
 
 
 @heavy
@@ -485,8 +540,8 @@ def test_noisy_backend_vs_emu_mps(noise):
 
 # ---------------------------------------------------------------- ChebBackend vs exact dense references (pass / fail)
 
-LINDBLAD_SUB = 80  # RK4 substeps per 10 ns of dense_reference.lindblad_dynamics: its default 10 left 5.6e-3 (xy
-# tetrahedron, Neel start, depolarizing) against expm of the Liouvillian; the error falls as n_sub^-4 (80: ~1e-6)
+LINDBLAD_SUB = 80  # RK4 substeps per 10 ns of dense_reference.lindblad_dynamics and lindblad_diagonal: against expm of
+# the Liouvillian the default 10 left errors up to 1.5e-2 on <n_i>, 80 at worst 6.2e-6 (the error falls as n_sub^-4)
 
 
 @contextlib.contextmanager
@@ -526,43 +581,84 @@ def dense_interaction(case, seq):
     return H + torch.zeros(2 ** case.n, 2 ** case.n, dtype=dr.dtype)  # one atom: the pair sums are the integer 0
 
 
-def dense_values(sd, H_int, bits, rows):
-    """(<n_i> (T, n), <n_i n_j> (T, n, n), energy (T,), scale) at the dt-grid rows: dense_reference.state_dynamics
-    (piecewise exact matrix_exp per dt step of the sample sd, from basis state `bits`) extended to correlations and to
+def _bits_matrix(n):
+    """x (2^n, n) float64 on the cpu, x[k, i] = bit of atom i in basis index k (atom 0 = most significant bit, 1 =
+    excited): <n_i> = P x and <n_i n_j> = sum_k P_k x_ki x_kj, diagonal <n_i> (pulser's CorrelationMatrix). Built here,
+    not with rydberg_cheb_fast.moments, which makes ChebBackend's own occupations and correlations."""
+    k, i = torch.arange(2 ** n, device="cpu"), torch.arange(n, device="cpu")
+    return ((k[:, None] >> (n - 1 - i)) & 1).double()
+
+
+def dense_values(case, seq, sd, bits, rows, device):
+    """(<n_i> (T, n), <n_i n_j> (T, n, n), energy (T,), scale) at the dt-grid rows, every tensor on the cpu whatever
+    `device` the dense matrices run on: dense_reference.state_dynamics (piecewise exact matrix_exp per dt step of the
+    sample sd, H_int = dense_interaction(case, seq), from basis state `bits`) extended to correlations and to
     the energy <H> of the step ending at each row (the first step at t = 0, as emu-sv / ChebBackend); scale = max(1,
     max ||H||_inf at the rows), the size of <H>'s round-off (|dE| ~ ||H|| |dpsi|: 1.1e-9 at E ~ 0, ||H|| ~ 7e4 in
     close_dense3-big_omega). One matrix_exp per run of equal (H, dt): a constant drive at n = 13 is one 8192 x 8192
     exponential, not one per 10 ns. Each exponential is of H + 1 / dt (a global phase, undone exactly):
     torch.linalg.matrix_exp (2.x, complex128) loses up to 1e-10 per call at norms ~0.01 .. 0.05, i.e. state_dynamics'
-    own steps, 1.5e-9 after 300 steps of one atom; near norm 1 it is within 1e-14."""
-    psi = torch.zeros(H_int.shape[0], dtype=dr.dtype, device=H_int.device)
-    psi[int(bits, 2)] = 1
-    eye = torch.eye(len(psi), dtype=dr.dtype, device=psi.device)
+    own steps, 1.5e-9 after 300 steps of one atom; near norm 1 it is within 1e-14.
+    Inside _dense_on(device) the default device is `device`: only .cpu() copies and Python floats leave it, and the
+    returned tensors are built after it with device="cpu" (test_dense_values_on_cpu)."""
     P, E, scale, last, U = {}, {}, 1.0, None, None
+    with _dense_on(device):
+        H_int = dense_interaction(case, seq)
+        psi = torch.zeros(H_int.shape[0], dtype=dr.dtype, device=H_int.device)
+        psi[int(bits, 2)] = 1
+        eye = torch.eye(len(psi), dtype=dr.dtype, device=psi.device)
 
-    def record(r, H):
-        nonlocal scale
-        P[r], E[r] = (psi.abs() ** 2).cpu(), float(torch.vdot(psi, H @ psi).real)
-        scale = max(scale, float(H.abs().sum(1).max()))
+        def record(r, H):
+            nonlocal scale
+            P[r], E[r] = (psi.abs() ** 2).cpu(), float(torch.vdot(psi, H @ psi).real)
+            scale = max(scale, float(H.abs().sum(1).max()))
 
-    for k, (H, t0, t1) in enumerate(zip(dr._hamiltonians(sd, H_int), sd.target_times, sd.target_times[1:])):
-        if k == 0 and 0 in rows:
-            record(0, H)
-        if last is None or t1 - t0 != last[1] or not torch.equal(H, last[0]):
-            dt = (t1 - t0) / 1000  # ns -> us
-            last, U = (H, t1 - t0), torch.linalg.matrix_exp(-1j * dt * H - 1j * eye) * np.exp(1j)
-        psi = U @ psi
-        if k + 1 in rows:
-            record(k + 1, H)
-    occ, corr = ryd.moments(torch.stack([P[r] for r in rows]), len(bits))
-    return occ, corr, torch.tensor([E[r] for r in rows], dtype=torch.float64), scale
+        for k, (H, t0, t1) in enumerate(zip(dr._hamiltonians(sd, H_int), sd.target_times, sd.target_times[1:])):
+            if k == 0 and 0 in rows:
+                record(0, H)
+            if last is None or t1 - t0 != last[1] or not torch.equal(H, last[0]):
+                dt = (t1 - t0) / 1000  # ns -> us
+                last, U = (H, t1 - t0), torch.linalg.matrix_exp(-1j * dt * H - 1j * eye) * np.exp(1j)
+            psi = U @ psi
+            if k + 1 in rows:
+                record(k + 1, H)
+    P, x = torch.stack([P[r] for r in rows]), _bits_matrix(len(bits))  # both on the cpu
+    return (P @ x, torch.einsum("tk,ki,kj->tij", P, x, x),
+            torch.tensor([E[r] for r in rows], dtype=torch.float64, device="cpu"), scale)
+
+
+def lindblad_diagonal(sd, H_int, bits, n_sub=LINDBLAD_SUB):
+    """diag rho(T) (2^n,) of the Lindblad equation drho/dt = -i (H_eff rho - rho H_eff^dag) + sum_k L_k rho L_k^dag,
+    H_eff = H - i/2 sum_k L_k^dag L_k, by RK4 (n_sub substeps per dt step) from the basis state `bits`: H from
+    dense_reference._hamiltonians (H_int = dense_interaction), L_k the sample's sd.lindblad_ops on every atom (emu
+    basis). dense_reference.lindblad_dynamics' scheme, kept here because it returns <n_i> only; independent of
+    emu_cheb's noisy_cheb model."""
+    n = len(bits)
+    Ls = [dr.op(L.cpu().to(dr.dtype), j, n) for L in sd.lindblad_ops for j in range(n)]
+    G = 0.5 * sum((L.mH @ L for L in Ls), torch.zeros(2 ** n, 2 ** n, dtype=dr.dtype))
+    rho = torch.zeros(2 ** n, 2 ** n, dtype=dr.dtype)
+    rho[int(bits, 2), int(bits, 2)] = 1
+    for H, t0, t1 in zip(dr._hamiltonians(sd, H_int), sd.target_times, sd.target_times[1:]):
+        H_eff, h = H - 1j * G, (t1 - t0) / 1000 / n_sub
+
+        def f(r):
+            return -1j * (H_eff @ r - r @ H_eff.mH) + sum((L @ r @ L.mH for L in Ls), torch.zeros_like(r))
+
+        for _ in range(n_sub):
+            k1 = f(rho)
+            k2 = f(rho + h / 2 * k1)
+            k3 = f(rho + h / 2 * k2)
+            rho = rho + h / 6 * (k1 + 2 * k2 + 2 * k3 + f(rho + h * k3))
+    return rho.diagonal().real
 
 
 def _sample(seq, config):
     """(sd, bits): the first PulserData sample of (seq, config), the one the dense references run on (without
-    stochastic noise every sample is this one), and the initial basis state ("1" = excited, atom 0 first)."""
+    stochastic noise every sample is this one), and the initial basis state ("1" = excited, atom 0 first): the index of
+    the StateVector's largest amplitude (sc.initial_state: basis states only), all 0 for the default ground state."""
     sd = next(iter(PulserData(sequence=seq, config=config, dt=config.dt).get_sequences()))
-    return sd, initial_bits(config.initial_state, sd) or "0" * len(sd.qubit_ids)
+    n, state = len(sd.qubit_ids), config.initial_state
+    return sd, "0" * n if state is None else format(int(state.data.abs().argmax()), f"0{n}b")
 
 
 def _rows(sd, results, tag="occupation"):
@@ -572,9 +668,11 @@ def _rows(sd, results, tag="occupation"):
 
 
 def compare_dense(case, tol=1e-9):
-    """<n_i>, <n_i n_j> (absolute) and energy (relative to dense_values' scale ~ ||H||) of ChebBackend (noiseless:
-    quench solvers or turbo) against dense_values on the same PulserData sample; on cuda the dense matrices run on the
-    GPU."""
+    """<n_i>, <n_i n_j> (absolute) and energy of ChebBackend (noiseless: quench solvers or turbo) against dense_values
+    on the same PulserData sample; on cuda the dense matrices run on the GPU. The energy error is divided by
+    dense_values' scale = max(1, ||H||_inf) deliberately, not by max(1, |E|): <H>'s round-off is ||H|| |dpsi| even
+    where E crosses 0. Rows record the engine and its size-switch path (quench: Triton; turbo: small_kernel_calls),
+    checked on cuda by switch_path."""
     try:
         seq, extra = sc.pulser_sequence(case)
         config = ChebConfig(observables=sc.observables(case), initial_state=sc.initial_state(case),
@@ -584,16 +682,22 @@ def compare_dense(case, tol=1e-9):
         cheb = backend.run()
         t_cheb, t0 = time.perf_counter() - t0, time.perf_counter()
         sd, bits = _sample(seq, config)
-        with _dense_on(DEVICE):
-            occ, corr, energy, scale = dense_values(sd, dense_interaction(case, seq), bits, _rows(sd, cheb))
+        occ, corr, energy, scale = dense_values(case, seq, sd, bits, _rows(sd, cheb), DEVICE)
         errors = [float((_stack(cheb, "occupation") - occ).abs().max()),
                   float((_stack(cheb, "correlation_matrix") - corr).abs().max()),
                   float((_stack(cheb, "energy") - energy).abs().max()) / scale]
         error = np.max(errors)  # np.max: a NaN fails
-        extras = dict(engine=backend.raw.stats["optimization"], seconds=t_cheb, ref_seconds=time.perf_counter() - t0)
+        stats = backend.raw.stats
+        path = dict(engine=stats["optimization"], small_kernel_calls=stats.get("small_kernel_calls"),
+                    triton=_triton(case.n, DEVICE) if stats["optimization"] == "quench" else None)
+        extras = dict(seconds=t_cheb, ref_seconds=time.perf_counter() - t0, **path)
     except Exception as e:
         return check("backend_vs_dense", case, float("inf"), tol, exception=f"{type(e).__name__}: {e}"[:300])
-    return check("backend_vs_dense", case, error, tol, **extras)
+    if path["engine"] == "quench":
+        expected, taken = case.n >= 8, path["triton"]
+    else:
+        expected, taken = _small_expected(case.n), path["small_kernel_calls"] > 0
+    return check("backend_vs_dense", case, error, tol, **extras) + switch_path(case, expected, taken, **path)
 
 
 @light
@@ -613,8 +717,8 @@ def test_backend_vs_dense(case):
 def compare_noisy_dense(case, n_traj):
     """Trajectory mean of <n_i>(t) of the noisy ChebBackend (turbo) against dense_reference.lindblad_dynamics (RK4 on
     rho, the sample's Lindblad operators): z <= 5 as in test_noisy_engines (standard error floored at 1e-3).
-    spam_extreme: bitstring frequencies against readout(diag rho(T)) too, rho from noisy_cheb._dense_lindblad (expm
-    of the Liouvillian; ground start), with compare_noisy's bound."""
+    spam_extreme: bitstring frequencies against readout(diag rho(T)) too (check_bitstrings), rho(T) from
+    lindblad_diagonal (from the case's initial state)."""
     spam, shots = case.noise == "spam_extreme", 20
     try:
         seq, extra = sc.pulser_sequence(case)
@@ -631,28 +735,18 @@ def compare_noisy_dense(case, n_traj):
         occ = backend.raw.occupations.cpu()
         z = ((occ.mean(0) - exact).abs() / (occ.std(0) / n_traj ** 0.5).clamp(min=1e-3)).max()
         extras = dict(n_traj=n_traj, n_sub=LINDBLAD_SUB, engine=backend.raw.stats["optimization"], seconds=t_cheb,
-                      ref_seconds=time.perf_counter() - t0)
+                      ref_seconds=time.perf_counter() - t0,
+                      small_kernel_calls=backend.raw.stats.get("small_kernel_calls"))
     except Exception as e:
         msg = f"{type(e).__name__}: {e}"[:300]
         failures = check("noisy_backend_vs_lindblad", case, float("inf"), 5.0, n_traj=n_traj, exception=msg)
         return failures + (check("noisy_backend_bitstrings_vs_dense", case, float("inf"), 0.0, exception=msg)
                            if spam else [])
     failures = check("noisy_backend_vs_lindblad", case, z, 5.0, **extras)
-    if not spam:
-        return failures
-    tol = 5 * 0.5 / n_traj ** 0.5 + 5 * 0.5 / (n_traj * shots) ** 0.5
-    try:
-        model = noisy_cheb._Model(sd, torch.device("cpu"))
-        diag = noisy_cheb._dense_lindblad(model, model.output_times([1.0]))[-1]
-        exact = noisy_cheb.readout(torch.as_tensor(diag), 0.3, 0.2)
-        counts = cheb.final_bitstrings
-        freq = torch.tensor([counts.get(format(x, f"0{case.n}b"), 0) for x in range(2 ** case.n)],
-                            dtype=torch.float64) / (n_traj * shots)
-        error = (freq - exact).abs().max()
-    except Exception as e:
-        return failures + check("noisy_backend_bitstrings_vs_dense", case, float("inf"), tol,
-                                exception=f"{type(e).__name__}: {e}"[:300])
-    return failures + check("noisy_backend_bitstrings_vs_dense", case, error, tol, n_traj=n_traj, shots=shots)
+    if spam:
+        failures += check_bitstrings("noisy_backend_bitstrings_vs_dense", case, cheb,
+                                     lambda: lindblad_diagonal(sd, dense_interaction(case, seq), bits), n_traj, shots)
+    return failures
 
 
 @light
@@ -688,7 +782,7 @@ def test_quench_cuda_vs_cpu(case):
             b = module.evolve(J, omega, delta, times, device="cuda", output="state", bounds=bounds, stats=stats).cpu()
             error, seconds = (a - b).abs().max(), time.perf_counter() - t0
             extras = dict(bounds=bounds, cpu_seconds=t_cpu, seconds=seconds, matvecs=stats["matvecs"],
-                          half_width=stats["half_width"])
+                          half_width=stats["half_width"], triton=_triton(case.n, "cuda"))
         except Exception as e:
             failures += check("quench_cuda_vs_cpu", case, float("inf"), 1e-10, bounds=bounds,
                               exception=f"{type(e).__name__}: {e}"[:300])

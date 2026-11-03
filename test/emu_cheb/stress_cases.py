@@ -59,6 +59,13 @@ def random_positions(n, dim, seed, dmin=4.0):
     return np.array(pts)
 
 
+def _lattice3d(n, s=S):
+    """The n sites of a 3 x 3 x 2 lattice nearest the origin (ties in lattice order): the origin and its 3 axis
+    neighbours first, so the register is 3D (not coplanar) from n = 4."""
+    pts = _lattice(3, 3, 2, s)
+    return pts[np.argsort(np.linalg.norm(pts, axis=1), kind="stable")][:n]
+
+
 TETRAHEDRON = S / 8 ** 0.5 * np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1.0]])
 BIPYRAMID = np.array([[0, 0, 0], [S, 0, 0], [S / 2, S * 3 ** 0.5 / 2, 0],
                       [S / 2, S / (2 * 3 ** 0.5), S * (2 / 3) ** 0.5], [S / 2, S / (2 * 3 ** 0.5), -S * (2 / 3) ** 0.5]])
@@ -78,7 +85,7 @@ SHAPES = {  # name: (positions(n) in um, light sizes, heavy sizes)
     "stacked_lines": (lambda n: np.vstack([np.column_stack([_line(n // 2), np.full(n // 2, z)]) for z in (0, S)]),
                       (4,), (12,)),
     "cube": (lambda n: _lattice(*{8: (2, 2, 2), 12: (2, 2, 3)}[n]), (), (8, 12)),
-    "lattice3d": (lambda n: _lattice(3, 3, 2)[:n], (), ()),  # any n <= 18: the dense families' 3D register
+    "lattice3d": (_lattice3d, (), ()),  # any n <= 18: the dense families' 3D register
 }
 SYMMETRIC = ("pair_close", "pair_far", "ring", "tetrahedron")  # every atom equivalent: equal <n_i> under a uniform drive
 
