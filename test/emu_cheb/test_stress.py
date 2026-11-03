@@ -9,6 +9,7 @@ One case alone: pytest test/emu_cheb/test_stress.py -k "rydberg-square4-big_omeg
 import dataclasses
 import json
 import logging
+import math
 import os
 import pathlib
 import sys
@@ -17,6 +18,7 @@ import time
 import numpy as np
 import pytest
 import torch
+from scipy.special import jv
 
 from emu_cheb import ChebBackend, ChebConfig
 from emu_cheb.solvers import heisenberg_cheb_fast as hcf
@@ -69,6 +71,47 @@ def test_series_length_guard():
     with pytest.raises(ValueError, match="MAX_SERIES_TERMS"):
         hcf.evolve(np.stack([J[0]] * 3)[None], omega, delta, [0.0, 40.0], device="cpu")
     assert time.perf_counter() - t0 < 10
+
+
+def test_norm_tol_scales_with_series_length():
+    """norm_tol(K) = max(1e-12, eps K): 2.5 um apart, Omega = 1e-6, to 2 us (K = 6.7e4) the state is right but
+    |sum P - 1| = 1.7e-12 (the fixed 1e-12 check raised: rydberg-close_dense3-tiny_omega-typical)."""
+    assert ryd.norm_tol(1000) == 1e-12 and ryd.norm_tol(10 ** 6) == np.finfo(np.float64).eps * 10 ** 6
+    case = sc.make_case("rydberg", "close_dense", 3, "tiny_omega", "typical")
+    module, J, omega, delta, times = sc.quench_inputs(case)
+    stats: dict = {}
+    psi = module.evolve(J, omega, delta, times, device="cpu", output="state", stats=stats).numpy()[:, 0]
+    assert stats["norm_dev"] > 1e-12  # the case still needs the scaled check
+    assert np.abs(psi - module._dense_reference(J[0], omega[0], delta[0], times)).max() <= 1e-10
+
+
+def test_probe_count_window():
+    """_probe_window inverts _probe_count on the whole probe range, and m = _probe_count(x) leaves |J_m(x)| <= 2e-14,
+    the interpolation error of the norm's fastest component (a margin of 16, m = 16 + ceil(x), left 1.9e-6)."""
+    assert [noisy_cheb._probe_count(noisy_cheb._probe_window(m)) for m in range(17, 65)] == list(range(17, 65))
+    xs = np.linspace(1e-3, noisy_cheb._probe_window(64), 50)
+    assert max(abs(jv(noisy_cheb._probe_count(x), x)) for x in xs) <= 2e-14
+
+
+def test_noisy_segment_cap(monkeypatch):
+    """Relaxation (rho = 1.13, w = 664 rad/us, 2 us): fast and turbo equal noisy_cheb trajectory by trajectory (same
+    streams) only because segments stop where rho^(w s) = SERIES_GROWTH; uncapped, the series' cancellation of terms
+    ~1e25 destroyed the state (half the jumps missed) and _check_contraction must raise instead."""
+    case = sc.make_case("rydberg", "pair_close", 2, "typical", "typical", "high_rate", durations=sc.PULSER_DURATIONS)
+    sd, fr = sc.sequence_data(case), sc.fractions(case)
+    model = noisy_cheb._Model(sd, torch.device("cpu"))
+    out_times, stats = model.output_times(fr), dict(TRAJ_STATS)
+    P = torch.stack([model.trajectory(out_times, np.random.default_rng(s), stats)[0]
+                     for s in np.random.SeedSequence(5).spawn(4)])
+    occ = ryd.moments(P, case.n)[0]
+    for engine in (noisy_cheb_fast, noisy_cheb_turbo):
+        res = engine.run_sequence_data([sd] * 4, fr, seed=5)
+        assert (res.occupations - occ).abs().max() <= 1e-10, engine.__name__
+        assert res.stats["jumps"] == stats["jumps"], engine.__name__
+    monkeypatch.setattr(noisy_cheb, "SERIES_GROWTH", math.inf)
+    for engine in (noisy_cheb_fast, noisy_cheb_turbo):
+        with pytest.raises(FloatingPointError, match="round-off destroyed the state"):
+            engine.run_sequence_data([sd] * 4, fr, seed=5)
 
 
 def test_cases_are_well_formed():
