@@ -78,6 +78,7 @@ SHAPES = {  # name: (positions(n) in um, light sizes, heavy sizes)
     "stacked_lines": (lambda n: np.vstack([np.column_stack([_line(n // 2), np.full(n // 2, z)]) for z in (0, S)]),
                       (4,), (12,)),
     "cube": (lambda n: _lattice(*{8: (2, 2, 2), 12: (2, 2, 3)}[n]), (), (8, 12)),
+    "lattice3d": (lambda n: _lattice(3, 3, 2)[:n], (), ()),  # any n <= 18: the dense families' 3D register
 }
 SYMMETRIC = ("pair_close", "pair_far", "ring", "tetrahedron")  # every atom equivalent: equal <n_i> under a uniform drive
 
@@ -218,6 +219,71 @@ def noisy_backend_cases() -> list[Case]:
     return out
 
 
+# ---------------------------------------------------------------- dense families: exact references across size switches
+# emu_cheb's size-dependent switches, each straddled by the dense families below: the Triton step kernels of the quench
+# solvers on GPU for 2^n >= TILE = 256 (n 7 -> 8); turbo's single-launch small kernel for 32 <= 2^n <= SMALL_DIM = 4096
+# (n 4 -> 5, 12 -> 13) and its SMALL_ELEMS path (outputs x 2^n); turbo's dense occupation matrix for n <= 16.
+
+DENSE_SIZES = {"cpu": (4, 5, 7, 8, 10), "cuda": (4, 5, 7, 8, 12)}  # + two n = 13 cases on cuda
+DENSE_DRIVES = ("typical", "shaped", "local", "phase", "piecewise")
+DENSE_SHAPES = ("chain", "triangular", "lattice3d")  # 1D, 2D, 3D
+
+
+def dense_backend_cases(device) -> list[Case]:
+    """ChebBackend noiseless against piecewise-exact dense evolution (test_backend_vs_dense): DENSE_SIZES[device] x
+    models x DENSE_DRIVES ("local": rydberg only, pulser's local channels), shape, duration and initial state rotating
+    (ground + constant drive runs the quench solvers, the rest turbo). cuda: also n = 13 (8192 x 8192 expm, one per
+    distinct H: constant pieces only), one quench-path and one turbo-path case."""
+    combos = [(m, d) for m in ("rydberg", "xy", "xyz") for d in DENSE_DRIVES if d != "local" or m == "rydberg"]
+    out = [make_case(model, DENSE_SHAPES[i % 3], n, drive, ("short", "typical", "long")[(i // 3) % 3],
+                     initial=("ground", "neel")[(i // 2) % 2], durations=PULSER_DURATIONS)
+           for i, (n, (model, drive)) in enumerate(itertools.product(DENSE_SIZES[device], combos))]
+    if device == "cuda":
+        out += [make_case("rydberg", "chain", 13, "typical", "typical", durations=PULSER_DURATIONS),
+                make_case("xyz", "lattice3d", 13, "piecewise", "typical", initial="neel", durations=PULSER_DURATIONS)]
+    return out
+
+
+def quench_dense_cases() -> list[Case]:
+    """Quench solvers against dense expm (heavy): every heavy quench case with n <= 10, chain 7 (n = 7 -> 8 straddles
+    TILE) and cube 12 at the "typical" duration only (scipy expm of 4096 x 4096 per output time: ~10-40 s each)."""
+    heavy = quench_cases("heavy")
+    return ([make_case(model, "chain", 7, drive, duration)
+             for model, drive, duration in itertools.product(("rydberg", "xyz"), QUENCH_DRIVES, DURATIONS)]
+            + [c for c in heavy if c.n <= 10]
+            + [c for c in heavy if c.shape == "cube" and c.n == 12 and c.duration == "typical"])
+
+
+def noisy_heavy_cases(device) -> list[Case]:
+    """Noisy engines (heavy): n in DENSE_SIZES["cpu"] (+ 12, 13 on cuda) x RAW_NOISE; model, shape and (drive,
+    duration) rotate as in noisy_cases."""
+    sizes = DENSE_SIZES["cpu"] + ((12, 13) if device == "cuda" else ())
+    out = []
+    for i, (n, noise) in enumerate(itertools.product(sizes, RAW_NOISE)):
+        drive, duration = NOISY_COMBOS[i % 3]
+        out.append(make_case(("rydberg", "xyz")[i % 2], DENSE_SHAPES[(i // 3) % 3], n, drive, duration, noise,
+                             durations=PULSER_DURATIONS))
+    return out
+
+
+def noisy_dense_cases(tier) -> list[Case]:
+    """Noisy ChebBackend against the exact Lindblad equation: every noise of fixed operators (not STOCHASTIC;
+    spam_extreme from the ground state, its bitstrings against readout(diag rho)) on rydberg, dephasing and
+    depolarizing on xy. light: chain 2, triangular 3, tetrahedron 4, bipyramid 5 (3D); heavy: tetrahedron 4,
+    triangular 6."""
+    registers = ((("chain", 2), ("triangular", 3), ("tetrahedron", 4), ("bipyramid", 5)) if tier == "light"
+                 else (("tetrahedron", 4), ("triangular", 6)))
+    noises = [k for k, (_, kwargs) in NOISE.items() if kwargs and k not in STOCHASTIC]
+    out = []
+    for i, ((shape, n), noise) in enumerate(itertools.product(registers, noises)):
+        initial = "ground" if noise == "spam_extreme" else ("ground", "neel")[(i // 2) % 2]
+        drive = ("typical", "shaped")[i % 2]
+        out.append(make_case("rydberg", shape, n, drive, "typical", noise, initial, durations=PULSER_DURATIONS))
+        if noise in ("dephasing", "depolarizing"):
+            out.append(make_case("xy", shape, n, drive, "typical", noise, initial, durations=PULSER_DURATIONS))
+    return out
+
+
 def random_cases(tier, kind, k, base) -> list[Case]:
     """k seeded draws (seeds base .. base + k - 1): random 2D / 3D register, model, Omega log-uniform 1e-3 .. 1e2,
     delta +- log-uniform 1e-2 .. 3e2, t_max log-uniform (quench: 1e-3 .. 6 us; backend: 0.05 .. 6 us on a 10 ns grid)."""
@@ -283,23 +349,40 @@ def fractions(case) -> np.ndarray:
 
 
 def pulser_sequence(case):
-    """(Sequence on MockDevice, extra config kwargs): rydberg_global for "rydberg", mw_global for "xy" / "xyz"."""
+    """(Sequence on MockDevice, extra config kwargs): rydberg_global for "rydberg", mw_global for "xy" / "xyz";
+    "local" (rydberg only): one rydberg_local channel per atom (MockDevice reuses channels) with the case's per-atom
+    Omega_i, delta_i; "piecewise": four constant pulses on the 10 ns grid, U(1, 4) amplitude and U(-2, 2) detuning."""
     coords = {f"q{i}": p for i, p in enumerate(case.positions)}
     reg = pulser.Register3D(coords) if case.positions.shape[1] == 3 else pulser.Register(coords)
     seq = pulser.Sequence(reg, MockDevice)
-    seq.declare_channel("ch", "rydberg_global" if case.model == "rydberg" else "mw_global")
+    extra = {"heisenberg": XYZ} if case.model == "xyz" else {}
     duration = int(round(case.times[-1] * 1000))
+    if case.drive == "local":
+        if case.model != "rydberg":
+            raise ValueError("local drives need the rydberg model (MockDevice has no local microwave channel)")
+        for i, q in enumerate(coords):
+            seq.declare_channel(f"ch{i}", "rydberg_local", initial_target=q)
+            seq.add(pulser.Pulse.ConstantPulse(duration, float(case.omega[i]), float(case.delta[i]), 0.0), f"ch{i}")
+        return seq, extra
+    seq.declare_channel("ch", "rydberg_global" if case.model == "rydberg" else "mw_global")
     if case.drive == "shaped":
-        pulse = pulser.Pulse(pulser.BlackmanWaveform(duration, np.pi), pulser.RampWaveform(duration, -5.0, 5.0), 0.0)
+        seq.add(pulser.Pulse(pulser.BlackmanWaveform(duration, np.pi), pulser.RampWaveform(duration, -5.0, 5.0), 0.0),
+                "ch")
+    elif case.drive == "piecewise":
+        rng = np.random.default_rng(case.n)
+        for d in np.diff(np.round(np.linspace(0, duration, 5), -1)).astype(int):
+            seq.add(pulser.Pulse.ConstantPulse(int(d), rng.uniform(1, 4), rng.uniform(-2, 2), 0.0), "ch")
     else:
-        pulse = pulser.Pulse.ConstantPulse(duration, float(case.omega[0]), float(case.delta[0]),
-                                           0.7 if case.drive == "phase" else 0.0)
-    seq.add(pulse, "ch")
-    return seq, ({"heisenberg": XYZ} if case.model == "xyz" else {})
+        seq.add(pulser.Pulse.ConstantPulse(duration, float(case.omega[0]), float(case.delta[0]),
+                                           0.7 if case.drive == "phase" else 0.0), "ch")
+    return seq, extra
 
 
 def observables(case, diagonal_only=False):
-    times = sorted({round(float(f), 6) for f in fractions(case)})  # repeated output times collapse
+    # integer ns / duration: the same float as emu-base's grid point i dt / duration, so no extra target time lands
+    # 1e-4 ns off the grid (rounding to 6 digits did: 0.3 / 0.84 -> 0.357143); repeated output times collapse
+    duration = round(case.times[-1] * 1000)
+    times = sorted({round(t * 1000) / duration for t in case.times})
     if diagonal_only:
         return [Occupation(evaluation_times=times)]
     return [Occupation(evaluation_times=times), CorrelationMatrix(evaluation_times=times),
