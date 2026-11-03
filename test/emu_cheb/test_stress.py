@@ -3,8 +3,10 @@
 Opt-in, as the self-checks: EMU_CHEB_STRESS=light (N <= 5: raw solvers and ChebBackend against exact dense
 references; CPU, ~22 min, one family with -k quench / noisy / backend) or heavy (N <= 13 against exact dense references
 on both sides of every size switch of emu_cheb (stress_cases.DENSE_SIZES), cuda against cpu, N <= 16 cross-checks;
-pasqal-dgx, cluster/run_stress_{gpu,cpu}.sh). Pass / fail is decided by exact references only: rows against emu-sv /
-emu-mps (not exact: Krylov / TDVP step errors) carry role="cross-check" and never fail a test.
+pasqal-dgx, cluster/run_stress_{gpu,cpu}.sh; above the dense range, n = 14-20, each hyperparameter moved against its
+default and invariants, and the cost from n = 8 to 24: -k "large or cost"). Pass / fail is decided by exact
+references, knob-vs-default agreement and invariants: rows against emu-sv / emu-mps (not exact: Krylov / TDVP step
+errors) carry role="cross-check", timings role="cost", and never fail a test.
 EMU_CHEB_DEVICE=cpu|cuda. Every check appends one JSON line to EMU_CHEB_STRESS_OUT (default
 emu_cheb/notebooks/stress_results/<tier>_<device>.jsonl), shown by emu_cheb/notebooks/stress_tests.ipynb.
 Tables: docs/superpowers/specs/2026-11-02-emu-cheb-stress-tests-design.md.
@@ -52,8 +54,8 @@ heavy = pytest.mark.skipif(TIER != "heavy", reason="opt-in: EMU_CHEB_STRESS=heav
 def check(name, case, error, tol, **extra):
     """Record one check as a JSON line of OUT (appended: the notebook keeps the last line per tier, device, check, case
     and bounds) and return [] if error <= tol, else [message]. Tests collect the messages and assert once at the end,
-    so every check of a case is recorded even when an early one fails. role="cross-check" (against emu-sv / emu-mps):
-    recorded with its verdict, never returned as a failure."""
+    so every check of a case is recorded even when an early one fails. role="cross-check" (against emu-sv / emu-mps)
+    and role="cost" (timings): recorded with their verdict, never returned as a failure."""
     error = float(error)
     error = error if error == error else float("inf")  # NaN fails
     row = dict(tier=TIER, device=DEVICE, check=name, error=error, tol=float(tol), passed=error <= tol, time=time.time(),
@@ -62,7 +64,7 @@ def check(name, case, error, tol, **extra):
         OUT.parent.mkdir(parents=True, exist_ok=True)
         with OUT.open("a") as f:
             f.write(json.dumps(row, default=float) + "\n")
-    if row["passed"] or extra.get("role") == "cross-check":
+    if row["passed"] or extra.get("role") in ("cross-check", "cost"):
         return []
     return [f"{name} {row.get('case')}: error {error:.2e} > tol {tol:.0e} {extra}"]
 
@@ -164,6 +166,14 @@ def test_cases_are_well_formed():
                 assert c.n <= (5 if tier == "light" else 16), c.id
     assert {c.positions.shape[1] for c in sc.quench_cases("light")} == {2, 3}  # 1D / 2D layouts and 3D ones
     assert len(sc.noisy_backend_cases()) > 0
+    for family in (sc.large_quench_cases("cuda"), sc.large_noisy_cases("cuda"), sc.cost_cases()):  # n up to 24
+        assert len({c.id for c in family}) == len(family)
+        for c in family:
+            r = np.linalg.norm(c.positions[:, None] - c.positions[None], axis=-1)[np.triu_indices(c.n, 1)]
+            assert r.min() >= 4 - 1e-9 and c.n <= 24 and c.times[0] == 0, c.id
+    assert sorted(map(len, sc.symmetry_orbits(sc.SHAPES["square"][0](16)))) == [4, 4, 8]  # corners, centre, edges
+    assert [len(o) for o in sc.symmetry_orbits(sc.SHAPES["ring"][0](20))] == [20]
+    assert all(len(o) == 1 for o in sc.symmetry_orbits(sc.SHAPES["random3d"][0](20)))
     for c in sc.dense_backend_cases("cuda") + sc.noisy_dense_cases("light"):  # the new drives build (local, piecewise)
         sc.pulser_sequence(c)
         if c.shape == "lattice3d":  # genuinely 3D from n = 4: not coplanar
@@ -814,3 +824,268 @@ def noisy_cuda_vs_cpu(case, engines):
             continue
         failures += check(f"noisy_{name}_cuda_vs_cpu", case, error, 1e-8)
     return failures
+
+
+# ---------------------------------------------------------------- large registers (beyond dense): knobs, invariants
+# No exact reference above the dense range, so every hyperparameter tuned at small n is moved once against its default
+# (monkeypatched for one run) and the answer must not change. Module constants are read at call time where they act:
+# rydberg_cheb_fast.BESSEL_TOL (also by heisenberg_cheb_fast, through ryd._series) and ryd.USE_TRITON (every engine);
+# noisy_cheb.SERIES_GROWTH and noisy_cheb._probe_count (PROBES_AIRY) by fast and turbo as ref.*. TILE is imported by
+# value into heisenberg_cheb_fast and fid_cheb and is not moved. A knob counts only if the run shows it reached the code
+# (row large_knob_reached: matvecs, segments, Triton launches, probe counts, turbo's batch class, the state dtype);
+# a knob that changes nothing is a test bug, not a pass.
+
+LARGE_OUTPUT = "state" if DEVICE == "cuda" else "probabilities"  # memory knob: cpu has no host output (planner test)
+LARGE_TRAJ, SYMMETRY_TRAJ, COST_TRAJ = 8, 64, 64
+
+
+def _exception(e):
+    return f"{type(e).__name__}: {e}"[:300]
+
+
+class _Launches:
+    """Stand-in for a Triton kernel: each kernel[grid](...) is counted, then launched."""
+
+    def __init__(self, kernel):
+        self.kernel, self.count = kernel, 0
+
+    def __getitem__(self, grid):
+        self.count += 1
+        return self.kernel[grid]
+
+
+def _spy(mp, owner, name):
+    """owner.name (function or method) wrapped for this monkeypatch context; returns the list of its return values."""
+    calls, original = [], getattr(owner, name)
+
+    def wrapper(*args, **kwargs):
+        calls.append(original(*args, **kwargs))
+        return calls[-1]
+
+    mp.setattr(owner, name, wrapper)
+    return calls
+
+
+def _proof(default, moved, keys):
+    return {f"{side}_{k}": info.get(k) for side, info in (("default", default), ("moved", moved)) for k in keys}
+
+
+def _large_quench(case, knob=None, **kwargs):
+    """(psi (T, 2^n) on the cpu, or P with output="probabilities", stats + seconds + Triton step launches) of one quench
+    solver run with the backend's bounds (lanczos) unless kwargs say otherwise; knob = (module, name, value)
+    monkeypatched for this run only."""
+    module, J, omega, delta, times = sc.quench_inputs(case)
+    stats: dict = {}
+    with pytest.MonkeyPatch.context() as mp:
+        if knob:
+            mp.setattr(*knob)
+        launches = _Launches(getattr(module, "_step_kernel", None))  # absent without Triton: 0 launches
+        if launches.kernel is not None:
+            mp.setattr(module, "_step_kernel", launches)
+        t0 = time.perf_counter()
+        out = module.evolve(J, omega, delta, times, device=DEVICE, stats=stats,
+                            **{"bounds": "lanczos", "output": "state", **kwargs}).cpu().numpy()[:, 0]
+    return out, dict(stats, seconds=time.perf_counter() - t0, launches=launches.count)
+
+
+@heavy
+@pytest.mark.parametrize("case", sc.large_quench_cases(DEVICE), ids=_ids)
+def test_large_quench(case):
+    failures = large_quench_checks(case)
+    assert not failures, failures
+
+
+def large_quench_checks(case):
+    """Each knob of the quench solvers against the defaults (amplitudes, 1e-10), then invariants of the default run:
+    norm_dev <= norm_tol(K), equal <n_i> on every symmetry orbit of the register (1e-10), and turbo with zero-rate noise
+    (the noisy engines' independent code path: per-row H~, its own step) against the quench solver (1e-9)."""
+    T = len(case.times)
+    # memory_bytes in vectors of 2^n: 2 T + 9 leaves the amplitudes waiting on the host (cuda), T + 13 one series per
+    # few times with probabilities (cpu, no host output): both below one series' need (_plan, checked by the proof)
+    small = 8 * 2 ** case.n * (2 * T + 9 if LARGE_OUTPUT == "state" else T + 13)
+    knobs = {  # name: (run kwargs, reached(default stats, moved stats))
+        "BESSEL_TOL 1e-16 -> 1e-18": (dict(knob=(ryd, "BESSEL_TOL", 1e-18)),
+                                      lambda d, m: m["matvecs"] > d["matvecs"]),
+        "bounds lanczos -> gershgorin": (dict(bounds="gershgorin"), lambda d, m: d["bounds_used"] == "lanczos"
+                                         and m["half_width"] > d["half_width"]),
+        "memory_bytes default -> small": (dict(memory_bytes=small, output=LARGE_OUTPUT),
+                                          lambda d, m: m["segments"] > 1 and (m["output_on_host"] or DEVICE != "cuda")),
+    }
+    if DEVICE == "cuda":  # the torch step on cpu either way
+        knobs["USE_TRITON True -> False"] = (dict(knob=(ryd, "USE_TRITON", False)),
+                                             lambda d, m: d["launches"] > 0 and m["launches"] == 0)
+    try:
+        psi, d = _large_quench(case)
+    except Exception as e:
+        return check("large_quench_default", case, float("inf"), 0.0, exception=_exception(e))
+    failures = []
+    for name, (kwargs, reached) in knobs.items():
+        try:
+            out, m = _large_quench(case, **kwargs)
+            error = np.abs(out - (psi if np.iscomplexobj(out) else np.abs(psi) ** 2)).max()
+            proof = _proof(d, m, ("matvecs", "segments", "half_width", "bounds_used", "output_on_host", "launches"))
+            ok = bool(reached(d, m))
+        except Exception as e:
+            failures += check("large_knob", case, float("inf"), 1e-10, knob=name, engine="quench",
+                              exception=_exception(e))
+            continue
+        failures += check("large_knob", case, error, 1e-10, knob=name, engine="quench", seconds=m["seconds"],
+                          default_seconds=d["seconds"], **proof)
+        failures += check("large_knob_reached", case, 0.0 if ok else 1.0, 0.0, knob=name, engine="quench", **proof)
+
+    # one series by default (segments recorded): K = matvecs + 1 terms, the solver's own norm_tol(K)
+    failures += check("large_quench_norm", case, d["norm_dev"], ryd.norm_tol(d["matvecs"] + 1), matvecs=d["matvecs"],
+                      segments=d["segments"])
+    occ = ryd.moments(torch.as_tensor(np.abs(psi) ** 2), case.n)[0]  # (T, n)
+    orbits = [o for o in sc.symmetry_orbits(case.positions) if len(o) > 1]
+    if orbits:
+        error = np.max([float((occ[:, o] - occ[:, o[:1]]).abs().max()) for o in orbits])  # np.max: NaN fails
+        failures += check("large_quench_symmetry", case, error, 1e-10, orbits=len(orbits))
+    try:
+        sd = sc.sequence_data(dataclasses.replace(case, noise="zero_rate"))
+        t0 = time.perf_counter()
+        res = noisy_cheb_turbo.run_sequence_data([sd], sc.fractions(case), seed=0, device=DEVICE)
+        error = (res.occupations[0].cpu() - occ).abs().max()
+    except Exception as e:
+        return failures + check("large_quench_vs_turbo", case, float("inf"), 1e-9, exception=_exception(e))
+    return failures + check("large_quench_vs_turbo", case, error, 1e-9, seconds=time.perf_counter() - t0,
+                            jumps=res.stats["jumps"], small_kernel_calls=res.stats["small_kernel_calls"])
+
+
+def _large_noisy(engine, case, knob=None, n_traj=LARGE_TRAJ, seed=3, **kwargs):
+    """(results, info) of one run of `engine` (noisy_cheb_fast or noisy_cheb_turbo), knob = (owner, name, value)
+    monkeypatched for this run only. info: jumps, seconds and what shows a knob reached the code: segments, the probe
+    counts noisy_cheb._probe_count returned, vectorized turbo segments (_TurboBatchV._segment calls), the state dtypes
+    on_state saw, Lanczos matvecs, small-kernel calls."""
+    sd, fr = sc.sequence_data(case), sc.fractions(case)
+    dtypes = set()
+    with pytest.MonkeyPatch.context() as mp:
+        if knob:
+            mp.setattr(*knob)
+        probes = _spy(mp, noisy_cheb, "_probe_count")
+        vectorized = _spy(mp, noisy_cheb_turbo._TurboBatchV, "_segment")
+        t0 = time.perf_counter()
+        res = engine.run_sequence_data([sd] * n_traj, fr, seed=seed, device=DEVICE,
+                                       initial_state=sc.raw_initial_state(case),
+                                       on_state=lambda j, ids, psi, active: dtypes.add(str(psi.dtype)), **kwargs)
+        seconds = time.perf_counter() - t0
+    st = res.stats
+    return res, dict(seconds=seconds, jumps=st["jumps"], segments=st["segments"], matvecs=st["matvecs"],
+                     probe_calls=len(probes), probes=int(np.sum(probes)), vectorized_segments=len(vectorized),
+                     dtypes=sorted(dtypes), lanczos_matvecs=st.get("lanczos_matvecs"),
+                     small_kernel_calls=st.get("small_kernel_calls"), jump_norm_dev=st["jump_norm_dev"])
+
+
+@heavy
+@pytest.mark.parametrize("case", sc.large_noisy_cases(DEVICE), ids=_ids)
+def test_large_noisy(case):
+    failures = large_noisy_checks(case)
+    assert not failures, failures
+
+
+def large_noisy_checks(case):
+    """Each knob of the noisy engines against the engine's default run, same seeds: trajectory by trajectory 1e-8
+    (single precision: the trajectory mean, 1e-5, the measured max recorded); jumps of both runs recorded. Invariants
+    of the default runs: fast = turbo trajectory by trajectory (1e-8), turbo jump_norm_dev <= 1e-13, and on ring and
+    square registers under the constant drive equal <n_i> on every symmetry orbit (z <= 5, SYMMETRY_TRAJ
+    trajectories, standard error floored at 1e-3 as in test_noisy_engines)."""
+    engines = {"fast": noisy_cheb_fast, "turbo": noisy_cheb_turbo}
+    try:
+        default = {name: _large_noisy(engine, case) for name, engine in engines.items()}
+    except Exception as e:
+        return check("large_noisy_default", case, float("inf"), 0.0, exception=_exception(e))
+    (a, ia), (b, ib) = default["fast"], default["turbo"]
+    failures = check("large_noisy_fast_vs_turbo", case, (a.occupations.cpu() - b.occupations.cpu()).abs().max(), 1e-8,
+                     jumps=ib["jumps"], fast_jumps=ia["jumps"], seconds=ib["seconds"], fast_seconds=ia["seconds"])
+    failures += check("large_noisy_jump_norm", case, ib["jump_norm_dev"], 1e-13, engine="turbo", jumps=ib["jumps"])
+
+    knobs = [("PROBES_AIRY 5 -> 10", e, dict(knob=(noisy_cheb, "PROBES_AIRY", 10)), 1e-8,
+              lambda d, m: m["probes"] > d["probes"] > 0) for e in engines]
+    # rho > 1 and 3 us between outputs: the cap (35-210 ns at n = 14-20) cuts every interval. Not dephasing (Pauli
+    # noise: rho = 1, no cap) nor high_rate (outputs 20-30 ns apart, about the cap: segments unchanged at n = 4)
+    if case.noise in ("relaxation", "eff_noise"):
+        knobs += [("SERIES_GROWTH 1e4 -> 1e2", e, dict(knob=(noisy_cheb, "SERIES_GROWTH", 1e2)), 1e-8,
+                   lambda d, m: m["segments"] > d["segments"]) for e in engines]
+    # small_kernel: only 2^n <= SMALL_DIM (n <= 12) on cuda, so at these sizes the knob is vectorized (batched jumps)
+    knobs += [("small_kernel, vectorized on -> off", "turbo", dict(small_kernel=False, vectorized=False), 1e-8,
+               lambda d, m: d["vectorized_segments"] > 0 and m["vectorized_segments"] == 0),
+              ("bounds lanczos -> gershgorin", "turbo", dict(bounds="gershgorin"), 1e-8,
+               lambda d, m: d["lanczos_matvecs"] > 0 and m["lanczos_matvecs"] == 0),
+              ("single False -> True", "turbo", dict(single=True), 1e-5,
+               lambda d, m: d["dtypes"] == ["torch.complex128"] and m["dtypes"] == ["torch.complex64"])]
+    keys = ("jumps", "segments", "matvecs", "probes", "vectorized_segments", "lanczos_matvecs", "small_kernel_calls",
+            "dtypes")
+    for knob, name, kwargs, tol, reached in knobs:
+        res0, d = default[name]
+        try:
+            res, m = _large_noisy(engines[name], case, **kwargs)
+            x, y = res.occupations.cpu().double(), res0.occupations.cpu()
+            error = ((x.mean(0) - y.mean(0)) if kwargs.get("single") else (x - y)).abs().max()
+            proof = _proof(d, m, keys)
+            ok = bool(reached(d, m))
+        except Exception as e:
+            failures += check("large_knob", case, float("inf"), tol, knob=knob, engine=name, exception=_exception(e))
+            continue
+        failures += check("large_knob", case, error, tol, knob=knob, engine=name, seconds=m["seconds"],
+                          default_seconds=d["seconds"], **proof)
+        failures += check("large_knob_reached", case, 0.0 if ok else 1.0, 0.0, knob=knob, engine=name, **proof)
+
+    orbits = [o for o in sc.symmetry_orbits(case.positions) if len(o) > 1]
+    if case.shape not in ("ring", "square") or case.drive == "piecewise" or case.initial != "ground" or not orbits:
+        return failures  # piecewise: per-atom drive; Neel: not symmetric
+    try:
+        res, info = _large_noisy(noisy_cheb_turbo, case, n_traj=SYMMETRY_TRAJ, seed=1)
+        occ, z = res.occupations.cpu(), []
+        for o in orbits:
+            dev = occ[:, :, o] - occ[:, :, o].mean(2, keepdim=True)  # (trajectories, T, |orbit|): paired differences
+            z.append(float((dev.mean(0).abs() / (dev.std(0) / SYMMETRY_TRAJ ** 0.5).clamp(min=1e-3)).max()))
+        error = np.max(z)  # np.max: NaN fails
+    except Exception as e:
+        return failures + check("large_noisy_symmetry", case, float("inf"), 5.0, n_traj=SYMMETRY_TRAJ,
+                                exception=_exception(e))
+    return failures + check("large_noisy_symmetry", case, error, 5.0, n_traj=SYMMETRY_TRAJ, orbits=len(orbits),
+                            jumps=info["jumps"], seconds=info["seconds"])
+
+
+# ---------------------------------------------------------------- cost curve (informational)
+
+
+@heavy
+@cuda_only
+@pytest.mark.parametrize("case", sc.cost_cases(), ids=_ids)
+def test_cost_curve(case):
+    cost_curve(case)  # role="cost": recorded, never a failure
+
+
+def cost_curve(case):
+    """One timed run after an untimed warm-up (Triton compiles per n): noiseless, rydberg_cheb_fast.evolve
+    (probabilities, the backend's lanczos bounds); noisy, turbo with COST_TRAJ trajectories. One row "cost_curve",
+    error 0, tol 1, role="cost", with seconds, matvecs, segments, matvecs per second, seconds per trajectory and the
+    size switches taken (triton, small_kernel_calls): a jump between neighbouring n in seconds per matvec or in segments
+    marks a threshold to look at (notebook)."""
+    noisy = case.noise != "none"
+    engine = "turbo" if noisy else "quench"
+    try:
+        if noisy:
+            sd, fr = sc.sequence_data(case), sc.fractions(case)
+            noisy_cheb_turbo.run_sequence_data([sd], fr, seed=0, device=DEVICE)
+            t0 = time.perf_counter()
+            stats = noisy_cheb_turbo.run_sequence_data([sd] * COST_TRAJ, fr, seed=0, device=DEVICE).stats
+        else:
+            module, J, omega, delta, times = sc.quench_inputs(case)
+            module.evolve(J, omega, delta, times, device=DEVICE, bounds="lanczos")
+            stats = {}
+            t0 = time.perf_counter()
+            module.evolve(J, omega, delta, times, device=DEVICE, bounds="lanczos", stats=stats)
+        if DEVICE == "cuda":
+            torch.cuda.synchronize()
+        seconds = time.perf_counter() - t0
+    except Exception as e:
+        return check("cost_curve", case, float("inf"), 1.0, role="cost", engine=engine, exception=_exception(e))
+    extras = dict(engine=engine, seconds=seconds, matvecs=stats["matvecs"], segments=stats["segments"],
+                  matvecs_per_second=stats["matvecs"] / seconds, small_kernel_calls=stats.get("small_kernel_calls"),
+                  triton=_triton(case.n, DEVICE))
+    if noisy:
+        extras.update(n_traj=COST_TRAJ, seconds_per_trajectory=seconds / COST_TRAJ, row_matvecs=stats["row_matvecs"],
+                      jumps=stats["jumps"], batches=stats["batches"])
+    return check("cost_curve", case, 0.0, 1.0, role="cost", **extras)

@@ -59,10 +59,10 @@ def random_positions(n, dim, seed, dmin=4.0):
     return np.array(pts)
 
 
-def _lattice3d(n, s=S):
-    """The n sites of a 3 x 3 x 2 lattice nearest the origin (ties in lattice order): the origin and its 3 axis
+def _lattice3d(n, s=S, nz=2):
+    """The n sites of a 3 x 3 x nz lattice nearest the origin (ties in lattice order): the origin and its 3 axis
     neighbours first, so the register is 3D (not coplanar) from n = 4."""
-    pts = _lattice(3, 3, 2, s)
+    pts = _lattice(3, 3, nz, s)
     return pts[np.argsort(np.linalg.norm(pts, axis=1), kind="stable")][:n]
 
 
@@ -76,7 +76,8 @@ SHAPES = {  # name: (positions(n) in um, light sizes, heavy sizes)
     "pair_far": (lambda n: np.array([[0, 0], [50.0, 0]]), (2,), ()),
     "chain": (_line, (4,), (10, 12, 16)),
     "ring": (_polygon, (5,), (10,)),
-    "square": (lambda n: _lattice(*{4: (2, 2), 9: (3, 3), 12: (3, 4), 16: (4, 4)}[n]), (4,), (9, 12, 16)),
+    "square": (lambda n: _lattice(*{4: (2, 2), 9: (3, 3), 12: (3, 4), 14: (2, 7), 16: (4, 4), 18: (3, 6),
+                                  20: (4, 5)}[n]), (4,), (9, 12, 16)),
     "triangular": (_triangular, (3,), (10,)),
     "cluster_isolated": (lambda n: np.vstack([_triangular(n - 1, 4.5), [[80.0, 0]]]), (4,), (10,)),
     "close_dense": (lambda n: np.array([[0, 0], [2.5, 0], [1.25, 1.25 * 3 ** 0.5]]), (3,), ()),
@@ -86,6 +87,8 @@ SHAPES = {  # name: (positions(n) in um, light sizes, heavy sizes)
                       (4,), (12,)),
     "cube": (lambda n: _lattice(*{8: (2, 2, 2), 12: (2, 2, 3)}[n]), (), (8, 12)),
     "lattice3d": (_lattice3d, (), ()),  # any n <= 18: the dense families' 3D register
+    "stack3d": (lambda n: _lattice3d(n, nz=3), (), ()),  # n <= 27: the large-register family's 3D stack
+    "random3d": (lambda n: random_positions(n, 3, seed=n), (), ()),  # seeded by n, atoms >= 4 um apart
 }
 SYMMETRIC = ("pair_close", "pair_far", "ring", "tetrahedron")  # every atom equivalent: equal <n_i> under a uniform drive
 
@@ -132,6 +135,8 @@ NOISE = {  # name: (Lindblad operators in the emu basis for the raw engines, pul
     "shot_to_shot": ([], dict(amp_sigma=0.2, detuning_sigma=2.0)),
     "fresnel": ([], None),  # FRESNEL's default_noise_model, read from FRESNEL_SPECS (noise_model)
 }
+# the raw engines' operators; "deph_relax" (the cost curve's noise) is raw only, so no pulser family iterates it
+RAW_OPS = {**{k: ops for k, (ops, _) in NOISE.items()}, "deph_relax": _deph(0.5) + _relax(0.5)}
 RAW_NOISE = ("zero_rate", "dephasing", "depolarizing", "relaxation", "eff_noise", "high_rate", "bad_atoms")
 STOCHASTIC = ("bad_atoms", "shot_to_shot", "fresnel")  # sampled per run: the Lindblad reference averages samples too
 FRESNEL_SPECS = os.environ.get("FRESNEL_SPECS", os.path.expanduser("~/.cache/pasqal/fresnel_specs.json"))
@@ -313,6 +318,76 @@ def random_cases(tier, kind, k, base) -> list[Case]:
     return out
 
 
+# ---------------------------------------------------------------- large registers: beyond the dense range
+# No exact reference above n ~ 13: each hyperparameter of the engines is moved once against its default (the answer
+# must not depend on it), invariants are checked, and the cost is recorded from n = 8 to 24 (test_stress.py,
+# test_large_*, test_cost_curve).
+
+LARGE_SIZES = {"cpu": (14,), "cuda": (14, 16, 18, 20)}
+LARGE_SHAPES = ("chain", "ring", "square", "stack3d", "random3d")  # 1D, symmetric ring and lattice, 3D, random 3D
+# noise: (drive, duration). Relaxation and eff_noise (rho > 1: the SERIES_GROWTH cap binds on the long outputs) run
+# 6 us; high_rate (~40 jumps / us / atom) 50 ns; dephasing (rho = 1) carries the shaped (piecewise) drive.
+LARGE_NOISE = {"dephasing": ("piecewise", "typical"), "relaxation": ("typical", "long"),
+               "high_rate": ("typical", "short"), "eff_noise": ("typical", "long")}
+COST_SIZES = tuple(range(8, 25, 2))
+
+
+def large_quench_cases(device) -> list[Case]:
+    """Quench solvers beyond the dense range: LARGE_SIZES[device] x LARGE_SHAPES x models, constant global drive from
+    the ground state; duration typical / long alternating (15 combinations per size: each gets both over the sizes)."""
+    return [make_case(model, shape, n, "typical", ("typical", "long")[i % 2], durations=PULSER_DURATIONS)
+            for i, (n, shape, model) in enumerate(itertools.product(LARGE_SIZES[device], LARGE_SHAPES,
+                                                                    ("rydberg", "xy", "xyz")))]
+
+
+def large_noisy_cases(device) -> list[Case]:
+    """Noisy engines beyond the dense range: LARGE_SIZES[device] x LARGE_NOISE; model and shape rotate with the index.
+    "xy" starts from the Neel state: from the ground state the uniform drive misses the XY-shifted magnon (<n> ~ 1e-3,
+    no jump in 6 us at n = 8), so no jump-location knob would be exercised."""
+    out = []
+    for i, (n, noise) in enumerate(itertools.product(LARGE_SIZES[device], LARGE_NOISE)):
+        model = ("rydberg", "xy", "xyz")[i % 3]
+        out.append(make_case(model, LARGE_SHAPES[i % 5], n, *LARGE_NOISE[noise], noise,
+                             "neel" if model == "xy" else "ground", durations=PULSER_DURATIONS))
+    return out
+
+
+def cost_cases() -> list[Case]:
+    """Cost curve (cuda): rydberg chain, constant drive, 2 us, n in COST_SIZES; noiseless and dephasing + relaxation."""
+    return [make_case("rydberg", "chain", n, "typical", "typical", noise, durations=PULSER_DURATIONS)
+            for n in COST_SIZES for noise in ("none", "deph_relax")]
+
+
+def symmetry_orbits(positions, tol=1e-6) -> list[list[int]]:
+    """Orbits of the atoms under the register's point symmetries: the 48 signed axis permutations about the centroid
+    (lattices, chains) and the rotation by 2 pi / n about z (rings), each kept only if it maps the register onto itself.
+    Atoms of one orbit have equal <n_i> under a uniform drive and uniform noise from the ground state, as long as the
+    couplings depend on distances only (the raw engines' J here)."""
+    p = positions - positions.mean(0)
+    p = np.pad(p, ((0, 0), (0, 3 - p.shape[1])))
+    n = len(p)
+    c, s = np.cos(2 * np.pi / n), np.sin(2 * np.pi / n)
+    maps = [np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])]
+    maps += [np.eye(3)[list(perm)] * np.array(signs)[:, None]
+             for perm in itertools.permutations(range(3)) for signs in itertools.product((1, -1), repeat=3)]
+    parent = list(range(n))
+
+    def root(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for M in maps:
+        d = np.linalg.norm((p @ M.T)[:, None] - p[None], axis=-1)
+        if d.min(1).max() < tol:  # an isometry of the register: atom i -> atom argmin
+            for i, j in enumerate(d.argmin(1)):
+                parent[root(i)] = root(int(j))
+    orbits: dict = {}
+    for i in range(n):
+        orbits.setdefault(root(i), []).append(i)
+    return list(orbits.values())
+
+
 # ---------------------------------------------------------------- converters
 
 
@@ -347,7 +422,7 @@ def sequence_data(case, seed=0):
     J = couplings(case)
     matrix, kind = (J[None], HamiltonianType.Rydberg) if case.model == "rydberg" else (J, HamiltonianType.XY)
     bad = tuple(i == 1 for i in range(case.n)) if case.noise == "bad_atoms" and case.n > 1 else None
-    return noisy_cheb._fake_sequence_data(case.n, omega, delta, 0.0, matrix, NOISE[case.noise][0], kind,
+    return noisy_cheb._fake_sequence_data(case.n, omega, delta, 0.0, matrix, RAW_OPS[case.noise], kind,
                                           steps=steps, dt=dt, bad_atoms=bad)
 
 
@@ -403,6 +478,15 @@ def initial_state(case):
     up, down = ("r", "g") if case.model == "rydberg" else ("u", "d")
     bits = "".join(up if i % 2 == 0 else down for i in range(case.n))
     return StateVector.from_state_amplitudes(eigenstates=(up, down), amplitudes={bits: 1.0})
+
+
+def raw_initial_state(case):
+    """initial_state of the raw noisy engines (bitstring, atom 0 first, 0 = eigenstates[0]: "g" / "u"): the basis
+    state of initial_state(case), None for the ground state."""
+    if case.initial == "ground":
+        return None
+    up = "1" if case.model == "rydberg" else "0"  # the Neel state's even atoms: "r" (bit 1) or "u" (bit 0)
+    return "".join(up if i % 2 == 0 else str(1 - int(up)) for i in range(case.n))
 
 
 def noise_model(case):
