@@ -35,7 +35,7 @@ path = "emu_cheb/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["emu_cheb"]
-exclude = ["emu_cheb/**/__pycache__"]
+exclude = ["emu_cheb/**/__pycache__", "emu_cheb/notebooks"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
