@@ -165,7 +165,10 @@ cgroup limits).
 **Step 3.8. Output and phase** (`_phases`).
 * Probabilities are $\mathrm{Re}^2+\mathrm{Im}^2$, so they need no phase. Amplitudes are multiplied by $e^{-ict}$,
   computed in long double.
-* A unitarity check, $|\sum_xP-1|\le10^{-12}$, guards the result.
+* A unitarity check, $|\sum_xP-1|\le\max(10^{-12},\epsilon K)$ for a $K$-term series (`norm_tol`), guards the
+  result. Round-off of the float64 recurrence grows like $K$: with atoms 2.5 µm apart and $\Omega\sim10^{-6}$
+  ($K=6.7\times10^4$) the state is right to $10^{-12}$ but $|\sum_xP-1|$ reaches $1.7\times10^{-12}$ (measured
+  $\le0.21\,\epsilon K$). A series longer than `MAX_SERIES_TERMS` $=2\times10^6$ is refused (`ValueError`).
 * A laser phase $\phi_i$ is a diagonal gauge, $U=e^{i\sum\phi_in_i}$. It leaves $|0\dots0\rangle$ unchanged and
   multiplies amplitudes by $e^{i\sum_i\phi_ix_i}$.
 
@@ -253,12 +256,19 @@ the numerical range $W$ rather than the spectrum.
 * **Convergence and cut.** $|J_k(a)|\le(a/2)^k/k!$ beats any $\rho^k$, so the series converges. It is cut where
   $\max|J_k|\rho^k<10^{-16}$.
 * **Guard.** At every ring flush the code checks $\|T_k\psi\|\le(1+\sqrt2)\rho^k\|\psi\|$. A violation means wrong
-  bounds; it stops the run (`FloatingPointError`) instead of returning wrong numbers.
+  bounds; it stops the run (`FloatingPointError`) instead of returning wrong numbers. The terms reach
+  $\rho^{w\Delta}\|\psi\|$ and cancel, so round-off is $\sim\epsilon\rho^{w\Delta}$: every engine ends a segment where
+  $\rho^{w\Delta}=10^4$ (`SERIES_GROWTH`; $10^2$ in complex64), and a series output whose norm exceeds its input's
+  raises (`_check_contraction`; $e^{-iH_{\rm eff}s}$ contracts).
 
 **Step 5.5. Locating a jump** (`trajectory`, `_interpolated_root`).
-* **Segments.** A segment ends at the end of a piece, at the next output time, or at $w\Delta=48$.
-* **Probes.** One series gives $\psi$ at $m+1=17+\lceil w\Delta\rceil$ Chebyshev–Lobatto probe times
-  $s_j=\frac\Delta2(1-\cos\frac{\pi j}m)$; only the coefficients differ between probes.
+* **Segments.** A segment ends at the end of a piece, at the next output time, at $w\Delta=32.1$
+  (`_probe_window(64)`), or where $\rho^{w\Delta}=10^4$ (§5.4).
+* **Probes.** One series gives $\psi$ at $m+1$ Chebyshev–Lobatto probe times $s_j=\frac\Delta2(1-\cos\frac{\pi j}m)$,
+  $m=16+\lceil x+5x^{1/3}\rceil$ with $x=w\Delta$ (`_probe_count`); only the coefficients differ between probes. The
+  norm's fastest component has degree-$m$ coefficient $J_m(x)$, whose tail starts past $x+O(x^{1/3})$ (Airy region):
+  the margin keeps $|J_m(x)|\le2\times10^{-14}$. A constant margin of 16 left $4\times10^{-8}$ at $x=16$, which tight
+  Lanczos bounds exposed (turbo `jump_norm_dev` $1.6\times10^{-10}$).
 * **Test.** $N$ never increases, so $N(\Delta)>r$ means no jump in the segment.
 * **Root.** Otherwise the barycentric interpolant of $N$ [9] is bisected to one ulp between the bracketing probes.
   $\psi$ at the jump time is then propagated exactly by a short series. The measured $|N-r|$ (`jump_norm_dev`) is
@@ -302,13 +312,13 @@ one row per trajectory.
 
 **Step 6.2. Jump detection at segment ends** (`_segment`). Because $N_b(t)$ never increases, a crossing of $r_b$
 in $[t_b,t_1]$ exists **if and only if** $N_b(t_1)\le r_b$, so the end value alone decides exactly. Segments end
-only at output times and piece boundaries. Each row needs one coefficient column instead of the reference's
-$\approx17+w\Delta$ probe columns. Jumps are rare, so almost every row pays only for its end state.
+at output times and piece boundaries and, when $\rho>1$, where $\rho^{w\Delta}=10^4$ (`_max_segment_ns`, §5.4).
+Each row needs one coefficient column instead of the reference's $\approx17+w\Delta$ probe columns. Jumps are rare, so almost every row pays only for its end state.
 
 **Step 6.3. Locating jumps** (`_locate`). Only the rows that jumped are propagated again, to
-Chebyshev–Lobatto probes with $m=\min(64,16+\lceil wW\rceil)$, where $W$ is the length of the window being
+Chebyshev–Lobatto probes with $m=\min(64,16+\lceil wW+5(wW)^{1/3}\rceil)$, where $W$ is the length of the window being
 searched.
-* **Long windows** ($wW>48$): the bracketing probe interval becomes the next window, which is exact because $N$ is
+* **Long windows** ($wW>32.1$): the bracketing probe interval becomes the next window, which is exact because $N$ is
   monotone.
 * **Short windows:** the barycentric root, as in §5.5.
 
@@ -478,7 +488,8 @@ generators give different vectors.
 * **Built-in guards.**
   * The growth bound $\|T_k\psi\|\le(1+\sqrt2)\rho^k\|\psi\|$ (§5.4) and the Lanczos guard (§3.2): a bad interval
     raises or reruns; it never returns a wrong number.
-  * Unitarity of the noiseless solvers to $10^{-12}$.
+  * Unitarity of the noiseless solvers to $\max(10^{-12},\epsilon K)$.
+  * Every noisy series contracts: an output norm above its input's raises.
   * `jump_norm_dev` measures the accuracy of jump times.
 
 Details and commands: [solvers/README.md, Validation](solvers/README.md#validation).
@@ -491,16 +502,19 @@ From the code review that produced these comments (2026-10-31). None of these af
 
 * **Memory.** The state vector limits a 40 GB A100 to $n\lesssim26$; emu-mps goes further when entanglement stays
   low (README, extrapolation figure).
-* **Strong uniform decay.** The probe count $m=16+w\Delta$ (§5.5, §6.3) ignores the uniform decay $n\bar g$ that is
+* **Strong uniform decay.** The probe count $m=16+\lceil x+5x^{1/3}\rceil$, $x=w\Delta$ (§5.5, §6.3) ignores the uniform decay $n\bar g$ that is
   taken out of $w$. With a decay rate much larger than $w$ (e.g. $n=4$, $\Omega=0.2$, dephasing $\ge20$/µs), the norm
   interpolant is under-resolved and `jump_norm_dev` reaches $10^{-2}$–$10^{-1}$ without an error. FRESNEL's rates
   are far from this regime. Possible fix: count $n\bar g\Delta$ in $m$ or in the segment cap. Not yet changed.
 * **Cache keys.** The noisy engines cache models by the ids of the drive tensors. A user `replace_sequence_data`
   that keeps the drive tensors but changes the couplings per sample would reuse the first sample's interaction.
   emu-base's own samples are safe.
-* **Long segments with relaxation.** fast does not cap segment length, so with $\rho>1$ and few output times,
-  round-off can grow like $\epsilon\rho^{w\Delta}$ inside the guard's bound. A long-quench comparison with the
-  reference would settle this.
+* **Long segments with relaxation (fixed 2026-11-02).** fast and turbo ended segments only at output times, so with
+  $\rho>1$ round-off grew like $\epsilon\rho^{w\Delta}$ (1 µs at $\rho=1.131$, $w=664$: terms $10^{25}$–$10^{29}$, half
+  the jumps missed, $\langle n\rangle$ off by 0.25, z = 17 against Lindblad) with no guard firing. All engines now cut
+  segments at $\rho^{w\Delta}=10^4$ (§5.4; fewer matvecs in total), and a norm increase across a series raises. The
+  $\rho$ bound is pessimistic (actual growth about $\rho^{0.7w\Delta}$); a sharper bound could lengthen segments at
+  large $\rho$.
 * **Reproducibility.** `seed` controls jump thresholds and channels. Bitstring sampling and readout flips use torch's
   and Python's global RNGs, and pulser draws the shot-to-shot noise.
 * **`heisenberg=`.** A $(3,n,n)$ stack ignores the SLM mask and `interaction_cutoff`. A $(3,)$ triple on an XY
