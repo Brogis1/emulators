@@ -354,8 +354,9 @@ def large_noisy_cases(device) -> list[Case]:
 
 def cost_cases() -> list[Case]:
     """Cost curve (cuda): rydberg chain, constant drive, 2 us, n in COST_SIZES; noiseless and dephasing + relaxation."""
+    # cheap sizes first, n = 22, 24 last (time budget; an out-of-memory run at n = 24 becomes an exception row)
     return [make_case("rydberg", "chain", n, "typical", "typical", noise, durations=PULSER_DURATIONS)
-            for n in COST_SIZES for noise in ("none", "deph_relax")]
+            for n in sorted(COST_SIZES) for noise in ("none", "deph_relax")]
 
 
 def symmetry_orbits(positions, tol=1e-6) -> list[list[int]]:

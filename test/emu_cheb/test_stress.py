@@ -844,14 +844,39 @@ def _exception(e):
 
 
 class _Launches:
-    """Stand-in for a Triton kernel: each kernel[grid](...) is counted, then launched."""
+    """Stand-in for a Triton kernel: each kernel[grid](...) is launched, then counted once it returned (the quench steps
+    swallow a Triton failure and fall back to torch, so a launch that raised must not count)."""
 
     def __init__(self, kernel):
         self.kernel, self.count = kernel, 0
 
     def __getitem__(self, grid):
-        self.count += 1
-        return self.kernel[grid]
+        launch = self.kernel[grid]
+
+        def counted(*args, **kwargs):
+            out = launch(*args, **kwargs)
+            self.count += 1
+            return out
+        return counted
+
+
+def test_launch_counter():
+    class Kernel:
+        def __init__(self, fail):
+            self.fail = fail
+
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                if self.fail:
+                    raise RuntimeError("compile failed")
+                return "ok"
+            return launch
+
+    bad, good = _Launches(Kernel(True)), _Launches(Kernel(False))
+    with pytest.raises(RuntimeError):
+        bad[(1,)](1, x=2)
+    assert bad.count == 0
+    assert good[(1,)](1, x=2) == "ok" and good.count == 1
 
 
 def _spy(mp, owner, name):
@@ -870,6 +895,14 @@ def _proof(default, moved, keys):
     return {f"{side}_{k}": info.get(k) for side, info in (("default", default), ("moved", moved)) for k in keys}
 
 
+def _count_launches(mp, module):
+    """_Launches wrapped around module._step_kernel for this monkeypatch context (absent without Triton: stays 0)."""
+    launches = _Launches(getattr(module, "_step_kernel", None))
+    if launches.kernel is not None:
+        mp.setattr(module, "_step_kernel", launches)
+    return launches
+
+
 def _large_quench(case, knob=None, **kwargs):
     """(psi (T, 2^n) on the cpu, or P with output="probabilities", stats + seconds + Triton step launches) of one quench
     solver run with the backend's bounds (lanczos) unless kwargs say otherwise; knob = (module, name, value)
@@ -879,9 +912,7 @@ def _large_quench(case, knob=None, **kwargs):
     with pytest.MonkeyPatch.context() as mp:
         if knob:
             mp.setattr(*knob)
-        launches = _Launches(getattr(module, "_step_kernel", None))  # absent without Triton: 0 launches
-        if launches.kernel is not None:
-            mp.setattr(module, "_step_kernel", launches)
+        launches = _count_launches(mp, module)
         t0 = time.perf_counter()
         out = module.evolve(J, omega, delta, times, device=DEVICE, stats=stats,
                             **{"bounds": "lanczos", "output": "state", **kwargs}).cpu().numpy()[:, 0]
@@ -898,7 +929,8 @@ def test_large_quench(case):
 def large_quench_checks(case):
     """Each knob of the quench solvers against the defaults (amplitudes, 1e-10), then invariants of the default run:
     norm_dev <= norm_tol(K), equal <n_i> on every symmetry orbit of the register (1e-10), and turbo with zero-rate noise
-    (the noisy engines' independent code path: per-row H~, its own step) against the quench solver (1e-9)."""
+    (the noisy engines' code path: per-row H~, its own step; independent except the Bessel coefficients, ryd._bessel
+    shared) against the quench solver (1e-9)."""
     T = len(case.times)
     # memory_bytes in vectors of 2^n: 2 T + 9 leaves the amplitudes waiting on the host (cuda), T + 13 one series per
     # few times with probabilities (cpu, no host output): both below one series' need (_plan, checked by the proof)
@@ -909,11 +941,14 @@ def large_quench_checks(case):
         "bounds lanczos -> gershgorin": (dict(bounds="gershgorin"), lambda d, m: d["bounds_used"] == "lanczos"
                                          and m["half_width"] > d["half_width"]),
         "memory_bytes default -> small": (dict(memory_bytes=small, output=LARGE_OUTPUT),
-                                          lambda d, m: m["segments"] > 1 and (m["output_on_host"] or DEVICE != "cuda")),
+                                          lambda d, m: d["segments"] == 1 and not d["output_on_host"] and m["segments"] > 1
+                                          and (m["output_on_host"] or DEVICE != "cuda")),
     }
     if DEVICE == "cuda":  # the torch step on cpu either way
+        # completed Triton launches: one per step, Lanczos steps included (they run through the same step)
         knobs["USE_TRITON True -> False"] = (dict(knob=(ryd, "USE_TRITON", False)),
-                                             lambda d, m: d["launches"] > 0 and m["launches"] == 0)
+                                             lambda d, m: d["launches"] == d["matvecs"] + d["lanczos_matvecs"] > 0
+                                             and m["launches"] == 0)
     try:
         psi, d = _large_quench(case)
     except Exception as e:
@@ -933,9 +968,11 @@ def large_quench_checks(case):
                           default_seconds=d["seconds"], **proof)
         failures += check("large_knob_reached", case, 0.0 if ok else 1.0, 0.0, knob=name, engine="quench", **proof)
 
-    # one series by default (segments recorded): K = matvecs + 1 terms, the solver's own norm_tol(K)
-    failures += check("large_quench_norm", case, d["norm_dev"], ryd.norm_tol(d["matvecs"] + 1), matvecs=d["matvecs"],
-                      segments=d["segments"])
+    # independent of the solver's own check: sum_x |psi|^2 - 1 from the returned amplitudes against norm_tol(K); one
+    # series by default, K = matvecs + 1 terms (several segments: K per segment is not in stats, row skipped)
+    if d["segments"] == 1:
+        failures += check("large_quench_norm", case, np.abs((np.abs(psi) ** 2).sum(-1) - 1).max(),
+                          ryd.norm_tol(d["matvecs"] + 1), matvecs=d["matvecs"], solver_norm_dev=d["norm_dev"])
     occ = ryd.moments(torch.as_tensor(np.abs(psi) ** 2), case.n)[0]  # (T, n)
     orbits = [o for o in sc.symmetry_orbits(case.positions) if len(o) > 1]
     if orbits:
@@ -1075,8 +1112,10 @@ def cost_curve(case):
             module, J, omega, delta, times = sc.quench_inputs(case)
             module.evolve(J, omega, delta, times, device=DEVICE, bounds="lanczos")
             stats = {}
-            t0 = time.perf_counter()
-            module.evolve(J, omega, delta, times, device=DEVICE, bounds="lanczos", stats=stats)
+            with pytest.MonkeyPatch.context() as mp:
+                launches = _count_launches(mp, module)
+                t0 = time.perf_counter()
+                module.evolve(J, omega, delta, times, device=DEVICE, bounds="lanczos", stats=stats)
         if DEVICE == "cuda":
             torch.cuda.synchronize()
         seconds = time.perf_counter() - t0
@@ -1084,8 +1123,10 @@ def cost_curve(case):
         return check("cost_curve", case, float("inf"), 1.0, role="cost", engine=engine, exception=_exception(e))
     extras = dict(engine=engine, seconds=seconds, matvecs=stats["matvecs"], segments=stats["segments"],
                   matvecs_per_second=stats["matvecs"] / seconds, small_kernel_calls=stats.get("small_kernel_calls"),
-                  triton=_triton(case.n, DEVICE))
+                  triton=_triton(case.n, DEVICE))  # noisy: the configuration (turbo's launches are not counted)
+    if not noisy:
+        extras.update(triton=launches.count > 0, triton_launches=launches.count)  # what ran, not what was configured
     if noisy:
-        extras.update(n_traj=COST_TRAJ, seconds_per_trajectory=seconds / COST_TRAJ, row_matvecs=stats["row_matvecs"],
+        extras.update(matvecs_per_second=stats["row_matvecs"] / seconds, n_traj=COST_TRAJ, seconds_per_trajectory=seconds / COST_TRAJ, row_matvecs=stats["row_matvecs"],
                       jumps=stats["jumps"], batches=stats["batches"])
     return check("cost_curve", case, 0.0, 1.0, role="cost", **extras)
