@@ -294,10 +294,10 @@ def test_noisy_engines(case):
 @heavy
 @pytest.mark.parametrize("case", sc.noisy_heavy_cases(DEVICE), ids=_ids)
 def test_noisy_engines_heavy(case):
-    """The light checks across turbo's small-kernel switches: dense jumps for n <= 10 (n = 10 high_rate skipped: ~600
-    jumps x ~15 scipy expm of 1024 x 1024 per trajectory), Lindblad for n <= 6; n >= 12 (cuda): fast = turbo and
-    turbo cuda = cpu only."""
-    failures = noisy_engine_checks(case, dense_jumps=case.n <= 8 or (case.n <= 10 and case.noise != "high_rate"),
+    """The light checks across turbo's small-kernel switches: dense jumps for n <= 10 (high_rate only for n <= 5:
+    hundreds of jumps x scipy expm + brentq per trajectory; xyz-chain7-piecewise-long-high_rate ran > 1.5 h on the
+    cluster), Lindblad for n <= 6; n >= 12 (cuda): fast = turbo and turbo cuda = cpu only."""
+    failures = noisy_engine_checks(case, dense_jumps=case.n <= 10 and (case.noise != "high_rate" or case.n <= 5),
                                    lindblad=case.n <= 6)
     if case.n >= 12:
         failures += noisy_cuda_vs_cpu(case, (("turbo", noisy_cheb_turbo),))
