@@ -209,6 +209,19 @@ occupations agree with emu-mps to 3e-6–5e-5 (TDVP error at dt = 10 ns). Below 
 GPU (no Triton below 2^8 amplitudes), hence the bump at n = 4–6. Per-trajectory cost: emu-mps 2.3–35 s (CPU), emu_cheb
 turbo 3–22 ms.
 
+Noisy turbo against noisy emu-sv (same A100, 100 trajectories, 2 us; rerun 2026-11-04 after the stress-test fixes):
+
+| n | turbo | emu-sv Monte Carlo (100 traj.) | emu-sv Lindblad (exact average) |
+|---|---|---|---|
+| 8 | 0.4 s | 310–960 s (820–2200x) | 23–27 s (60x) |
+| 12 | 0.8–0.9 s | 430–1960 s (560–2200x) | 200–400 s (260–440x) |
+| 16 | 1.9–2.4 s | 580–3270 s (300–1400x) | – (4^16 density matrix) |
+
+Ranges span XY, Heisenberg and Rydberg; the lower speed-ups are Rydberg (diagonal interaction, emu-sv's cheapest).
+Monte Carlo is like for like (sampled trajectories); against Lindblad turbo still carries 1/sqrt(100) sampling noise.
+The rerun was 1.2–1.3x slower than the first one for every code, including the unchanged emu-sv and emu-mps (shared
+node); relative to them emu_cheb's timings are unchanged (quench 1.03, fast 1.06, turbo 0.97, spread ~15%).
+
 ## Noise channels
 
 | pulser channel | how | checked against emu-mps |
