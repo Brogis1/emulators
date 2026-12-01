@@ -5,7 +5,9 @@
       "Bash(uvx --from pyproject-flake8 pflake8 emu_sv/sv_backend.py)",
       "Bash(uvx mypy *)",
       "Bash(python -m pytest test/emu_sv -q -p no:cacheprovider)",
-      "Bash(cd /Users/i.sokolov/Code/emulators; .venv/bin/python -u /tmp/emu_probe/quench_probe.py > /tmp/emu_probe/out.txt 2>&1; tail -60 /tmp/emu_probe/out.txt)"
+      "Bash(cd /Users/i.sokolov/Code/emulators; .venv/bin/python -u /tmp/emu_probe/quench_probe.py > /tmp/emu_probe/out.txt 2>&1; tail -60 /tmp/emu_probe/out.txt)",
+      "Bash(EMU_CHEB_STRESS=light EMU_CHEB_STRESS_OUT=/tmp/emu_fix/fixB_single.jsonl .venv/bin/python -m pytest test/emu_cheb/test_stress.py -q -p no:cacheprovider -k \"xyz-square4-typical-typical-bad_atoms or xyz-triangular3-typical-typical-high_rate or pair_close2-typical-typical-high_rate\")",
+      "Bash(.venv/bin/python -c ' *)"
     ],
     "additionalDirectories": [
       "/tmp/emu_probe"

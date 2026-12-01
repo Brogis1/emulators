@@ -5,6 +5,44 @@ the code runs them. Each step names the function that implements it; the code co
 line by line (each module docstring has its own reference list). The API is in [README.md](README.md); validation and timings are in
 [solvers/README.md](solvers/README.md).
 
+## Summary: what differs from emu-sv
+
+emu_cheb and emu-sv start from the same place:
+* the same pulser samples (emu-base's `PulserData`);
+* the same Hamiltonian, basis and noise operators;
+* the same state vector of $2^n$ amplitudes.
+
+Only the way the state is moved forward in time differs:
+
+| | emu-sv | emu_cheb |
+|---|---|---|
+| **Time step** | Krylov exponential, one step of `dt` at a time, accurate to `krylov_tolerance` | Chebyshev series $e^{-iHt}=\sum_k c_k(t)\,T_k(H)$, exact to round-off (§3) |
+| **Several output times** | one evolution step after another | **one series for all times**: only the scalar weights $c_k(t)$ depend on $t$ (§3.5) |
+| **Pulse shapes** | Krylov per `dt` step | one series per constant piece of the drive (same `dt` grid, §5.1) |
+| **Noise** | Lindblad density matrix ($4^n$ memory), or trajectories one after another | trajectories only ($2^n$ each), many at once in one GPU block (§5–6) |
+| **Jump times** | Brent root finding, with repeated Krylov steps | read off the series: norm at the segment end, then interpolation or Newton with the exact $dN/dt=-2\langle G\rangle$ (§5.5, §7.3) |
+| **Shot-to-shot noise** | one run per sample | samples with different H batched together, one H per row (§7.1) |
+| **Hardware use** | generic torch operations | fused Triton kernels: one memory pass per term, and for $n\le12$ a whole series in one launch (§3.6, §7.5) |
+| **Safety net** | Krylov tolerance | rigorous bounds on the series: a wrong spectral interval stops or reruns the run instead of returning wrong numbers (§3.2, §5.4) |
+
+**The pipeline in five steps:**
+
+1. **Samples.** Pulser's sequence becomes emu-base samples, one per trajectory, exactly as in emu-sv. An optional
+   `heisenberg=` replaces the interaction (§2).
+2. **Matrix-free H.** H acts directly on the bit index. A drive is one bit flip, XX/YY is a two-bit flip with sign
+   $J^{xx}\mp J^{yy}$, and Z and n terms are a precomputed diagonal (§3.1, §4).
+3. **Chebyshev series.** H is rescaled so its spectrum fits in $[-1,1]$, using Gershgorin or Lanczos bounds. One
+   matrix–vector product per term, about $w\,t$ terms, and every output time comes from the same series (§3).
+4. **Noise as quantum trajectories.** Between jumps the state evolves with the non-Hermitian $H-iG$; the same series
+   still converges, with a bound that is checked at run time. A jump happens when the norm reaches a random
+   threshold, and its time is located to about $10^{-13}$ (§5).
+5. **Speed.** Trajectories are batched as rows of one block, coefficients and interactions are reused, and kernels
+   are fused. Averages give pulser's observables, with SPAM readout applied exactly (§6–7, §2).
+
+**Net effect** (n = 20, one A100): 270–280× faster than the fastest emu-sv or emu-mps run for noiseless XY and
+Heisenberg (44× for Rydberg), and 22–95× with noise. emu_cheb has no time-step error, and it agrees with emu-sv to $10^{-10}$. The
+cost: like emu-sv it is a full state vector, so it is limited to $n\lesssim26$ on 40 GB; emu-mps goes further.
+
 **Contents**
 
 0. [Overview: which engine runs what](#0-overview-which-engine-runs-what)
