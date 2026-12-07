@@ -82,6 +82,9 @@ if triton is not None:
             out_ptr: pointer to the output vector
         """
         offs = _offsets(BLOCK, WIDE)  # indices of out this program works on
+        # in a block of states (R, 2ᴺ), the coefficients of this program's row: a
+        # program never straddles two rows, as BLOCK ≤ 2ᴺ (`MIN_QUBITS`)
+        tab_ptr += (tl.program_id(0) // ((1 << NQUBITS) // BLOCK)) * (8 * NQUBITS)
 
         # load the corresponding interaction terms in registers
         dr = tl.load(interaction_ptr + offs)  # load the corresponding interaction terms
@@ -136,6 +139,9 @@ if triton is not None:
             s_ptr: pointer to the number s from the formula above
         """
         offs = _offsets(BLOCK, WIDE)  # the indices of out this program will operate on
+        # in a block of states (R, 2ᴺ), the coefficients of this program's row: a
+        # program never straddles two rows, as BLOCK ≤ 2ᴺ (`MIN_QUBITS`)
+        tab_ptr += (tl.program_id(0) // ((1 << NQUBITS) // BLOCK)) * (8 * NQUBITS)
         pair = tl.arange(0, 2)  # for indexing real and imaginary parts
 
         # load the size BLOCK subvector of the state needed by this program for applying
@@ -231,9 +237,9 @@ def _make_diagonal(
     Return the full diagonal of H for `_apply`: the real interaction part plus the
     per-qubit detuning (and noise) terms of `table`. Real, or complex128 with `noise`.
     """
-    nqubits = interaction_diag.numel().bit_length() - 1
+    nqubits = interaction_diag.shape[-1].bit_length() - 1
     out = torch.empty(
-        interaction_diag.numel(),
+        interaction_diag.shape,
         dtype=torch.complex128 if noise else torch.float64,
         device=interaction_diag.device,
     )
@@ -263,7 +269,8 @@ def _apply(
     `factor` is a one-element complex128 tensor on the device of `x` (a tensor rather
     than a Python number, which Triton would pass as float32).
 
-    `table` is a 1D float64 tensor of length 8·N on the device of `x`, built by
+    `table` is a 1D float64 tensor of length 8·N (8·R·N for a block of R states
+    (R, 2ᴺ), row after row) on the device of `x`, built by
     `FusedRydbergHamiltonian._kernel_args`. It holds four complex coefficients per
     qubit n (n = 0 is the most significant bit of the basis index), each stored as
     (real, imaginary):
@@ -281,11 +288,10 @@ def _apply(
     diagonal; `_apply` reads f0 and f1. Without `is_complex` (no phase, no noise),
     f0 = f1 = Ωₙ/2 is real and only index 8n+4 is read.
     """
-    assert len(x.shape) == 1
     assert x.shape == diag.shape
     x = x.contiguous()
-    nqubits = x.numel().bit_length() - 1
-    assert table.shape[0] // 8 == nqubits
+    nqubits = x.shape[-1].bit_length() - 1
+    assert table.shape[0] == 8 * nqubits * (x.numel() >> nqubits)
     noise = diag.is_complex()
     out = torch.empty_like(x)
     _apply_kernel[(x.numel() // BLOCK,)](
@@ -382,11 +388,11 @@ class FusedRydbergHamiltonian(RydbergHamiltonian):
         `_kernel_buffer`, which is built on the device once per Hamiltonian.
         """
         if self._kernel_buffer is None:
-            d0 = torch.zeros(self.nqubits, dtype=torch.complex128)
             d1 = -self.deltas.detach().cpu().to(torch.complex128)
+            d0 = torch.zeros_like(d1)
             if self.complex:
                 omegas_c = self.omegas_c.detach().cpu()
-                f1, f0 = omegas_c[:, 0], omegas_c[:, 1]
+                f1, f0 = omegas_c[..., 0], omegas_c[..., 1]
             else:
                 f0 = f1 = self.omegas.detach().cpu().to(torch.complex128)
             if self.noise is not None:
@@ -394,7 +400,7 @@ class FusedRydbergHamiltonian(RydbergHamiltonian):
                 d0 += noise[0, 0]
                 d1 += noise[1, 1]
             one = torch.ones(1, dtype=torch.complex128)
-            buffer = torch.cat((torch.stack((d0, d1, f0, f1), dim=1).view(-1), one))
+            buffer = torch.cat((torch.stack((d0, d1, f0, f1), dim=-1).view(-1), one))
             self._kernel_buffer = buffer.to(self.interaction_diag.device)
         return torch.view_as_real(self._kernel_buffer[:-1]).reshape(-1)
 

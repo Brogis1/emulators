@@ -245,7 +245,8 @@ class Chebyshev(Exponentiation):
     Chebyshev expansion of exp(-i dt H), see `chebyshev_exp`, for a
     `RydbergHamiltonian` — Hermitian, or with Lindblad jump noise H = H₀ - iΓ as in
     the Monte Carlo stepper. Keeps three vectors in addition to the in- and output,
-    whatever the step size.
+    whatever the step size. For a block of states (R, 2ᴺ), `dt` may be a tensor of
+    shape (R, 1) on their device, one time step per row (see `chebyshev_exp`).
 
     The numerical range of H lies in the rectangle [lower, upper] × i[im_lo, im_up]
     of `spectral_bounds`; `bernstein_frame` maps it into the Bernstein ellipse E_ρ.
@@ -254,7 +255,7 @@ class Chebyshev(Exponentiation):
     def __call__(
         self,
         ham: RydbergHamiltonian | RydbergLindbladian,
-        dt: float,
+        dt: float | torch.Tensor,
         state: torch.Tensor,
         tolerance: float,
     ) -> torch.Tensor:
@@ -276,14 +277,19 @@ class Chebyshev(Exponentiation):
         if rho > 1.0:
             tolerance /= 1.0 + math.sqrt(2.0)  # Crouzeix–Palencia constant
         alpha = radius * dt
+        largest = float(torch.as_tensor(alpha).abs().max())  # alpha: one per row, or not
         substeps = max(
             1,
-            math.ceil(abs(alpha) / CHEBYSHEV_MAX_ALPHA),
-            math.ceil(abs(alpha) * math.log(rho) / CHEBYSHEV_MAX_LOG_GROWTH),
+            math.ceil(largest / CHEBYSHEV_MAX_ALPHA),
+            math.ceil(largest * math.log(rho) / CHEBYSHEV_MAX_LOG_GROWTH),
         )
         op = ham.shifted(shift, d).make_op(2 / radius)
         del d
-        phase = cmath.exp(-1j * dt * shift / substeps)
+        phase = (  # one per row, or not
+            torch.exp(-1j * dt * shift / substeps)
+            if isinstance(dt, torch.Tensor)
+            else cmath.exp(-1j * dt * shift / substeps)
+        )
         tolerance = tolerance / substeps
         res = state
         for _ in range(substeps):
