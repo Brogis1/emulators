@@ -21,6 +21,8 @@ sv_params = {
     "log_level": logging.ERROR,
     "log_file": None,
     "solver": Solver.LINDBLAD,
+    "mc_batch_size": 4,
+    "mc_batch_max_qubits": 10,
 }
 
 
@@ -128,3 +130,18 @@ def test_enum_args():
         SVConfig(solver="wrong")
     with pytest.raises(ValueError, match="Exponentiator"):
         SVConfig(exponentiator="wrong")
+
+
+def test_mc_batch_size() -> None:
+    assert SVConfig().mc_batch_size == 1
+    for wrong in [0, -1, 1.5]:
+        with pytest.raises(ValueError, match="mc_batch_size"):
+            SVConfig(mc_batch_size=wrong)
+    with pytest.raises(ValueError, match="CHEBYSHEV"):
+        SVConfig(mc_batch_size=2, exponentiator="lanczos")
+    with pytest.raises(ValueError, match="mc_batch_size"):
+        SVConfig(mc_batch_size=True)
+    assert SVConfig(mc_batch_size=np.int64(8)).mc_batch_size == 8  # e.g. from a sweep
+    assert SVConfig().mc_batch_max_qubits == 18
+    with pytest.raises(ValueError, match="mc_batch_max_qubits"):
+        SVConfig(mc_batch_max_qubits=12.5)

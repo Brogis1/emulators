@@ -1,6 +1,11 @@
 from pulser.backend import EmulatorBackend, Results, BitStrings
 from emu_sv.sv_config import SVConfig
-from emu_sv.sv_backend_impl import SVBackendImpl
+from emu_sv.sv_backend_impl import (
+    SVBackendImpl,
+    mc_batch_rows,
+    run_monte_carlo_batch,
+)
+from emu_sv.time_evolution import EvolveMonteCarlo
 from emu_base import PulserData, SequenceData
 
 
@@ -32,8 +37,27 @@ class SVBackend(EmulatorBackend):
             sequence=self._sequence, config=self._config, dt=self._config.dt
         )
         results = []
+        batch: list[SVBackendImpl] = []  # Monte Carlo trajectories to run together
+        batch_size = self._config.mc_batch_size
         for sequence_data in pulser_data.get_sequences():
-            results.append(self._run_from_sequence_data(sequence_data, self._config))
+            if self._config.mc_batch_size == 1:  # today's path, trajectory by trajectory
+                results.append(self._run_from_sequence_data(sequence_data, self._config))
+                continue
+            impl = SVBackendImpl(self._config, sequence_data)
+            if (
+                not isinstance(impl.stepper, EvolveMonteCarlo)  # nothing to batch
+                or impl.nqubits > self._config.mc_batch_max_qubits  # one fills the GPU
+            ):
+                results.append(impl._run())
+                continue
+            if not batch:  # as many rows as fit in memory
+                batch_size = mc_batch_rows(self._config.mc_batch_size, impl.state.data)
+            batch.append(impl)
+            if len(batch) == batch_size:
+                results += run_monte_carlo_batch(batch)
+                batch = []
+        if batch:
+            results += run_monte_carlo_batch(batch)
         return Results.aggregate(results)
 
     @staticmethod

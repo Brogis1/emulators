@@ -1,5 +1,6 @@
 import copy
 import logging
+import numbers
 import pathlib
 from types import MethodType
 from typing import Any, ClassVar
@@ -69,6 +70,16 @@ class SVConfig(EmulationConfig):
             Monte Carlo quantum jump noise, but not for density-matrix (Lindblad
             equation) evolution. It does not use max_krylov_dim (gradients are still
             computed with Lanczos).
+        mc_batch_size: How many Monte Carlo trajectories to evolve together, as the
+            rows of one block of states. Small systems run much faster in batches,
+            at the cost of mc_batch_size states in memory (on a GPU, a batch has at
+            most the rows that fit). Needs the CHEBYSHEV exponentiator (the default
+            for Monte Carlo); 1 evolves them one by one.
+        mc_batch_max_qubits: Batches of mc_batch_size apply up to this many qubits;
+            above, trajectories run one by one. Batching saves the per-trajectory
+            work (kernel launches, Python), which dominates small states; from about
+            20 qubits one trajectory alone fills a GPU, and one by one is faster
+            (measured on an A100).
         kwargs: arguments that are passed to the base class
 
     Examples:
@@ -98,14 +109,33 @@ class SVConfig(EmulationConfig):
         log_file: pathlib.Path | None = None,
         solver: Solver = Solver.DEFAULT,
         exponentiator: Exponentiator = Exponentiator.DEFAULT,
+        mc_batch_size: int = 1,
+        mc_batch_max_qubits: int = 18,
         **kwargs: Any,
     ):
         if not isinstance(solver, Solver):
             solver = Solver(solver)
         if not isinstance(exponentiator, Exponentiator):
             exponentiator = Exponentiator(exponentiator)
+        if (
+            not isinstance(mc_batch_size, numbers.Integral)
+            or isinstance(mc_batch_size, bool)
+            or mc_batch_size < 1
+        ):
+            raise ValueError(f"mc_batch_size must be a positive int, got {mc_batch_size}")
+        mc_batch_size = int(mc_batch_size)  # e.g. a NumPy integer
+        if not isinstance(mc_batch_max_qubits, numbers.Integral) or isinstance(
+            mc_batch_max_qubits, bool
+        ):
+            raise ValueError(
+                f"mc_batch_max_qubits must be an int, got {mc_batch_max_qubits}"
+            )
+        if mc_batch_size > 1 and exponentiator == Exponentiator.LANCZOS:
+            raise ValueError("mc_batch_size > 1 needs the CHEBYSHEV exponentiator.")
         super().__init__(
             exponentiator=exponentiator,
+            mc_batch_size=mc_batch_size,
+            mc_batch_max_qubits=int(mc_batch_max_qubits),
             solver=solver,
             dt=dt,
             max_krylov_dim=max_krylov_dim,
@@ -141,6 +171,8 @@ class SVConfig(EmulationConfig):
             "log_file",
             "solver",
             "exponentiator",
+            "mc_batch_size",
+            "mc_batch_max_qubits",
         }
 
     def move_observable_tensors_to_correct_device(self) -> None:
